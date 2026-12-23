@@ -2750,10 +2750,12 @@ do
 	local function resize()
 		local h = 50
 		if selectedRole then h = 168 end
-		local ready = selectedRole ~= nil and selectedTarget ~= nil
-		if ready then h = 206 end
+		local selfOnly = selectedRole == "Sheriff" -- SetSheriff only applies to the caller
+		local ready = selfOnly or (selectedRole ~= nil and selectedTarget ~= nil)
+		if ready then h = selfOnly and 88 or 206 end
 		f.Size = UDim2.new(1, 0, 0, h)
-		list.Visible = selectedRole ~= nil
+		list.Visible = selectedRole ~= nil and not selfOnly
+		setRoleBtn.Position = UDim2.new(0, 10, 0, selfOnly and 48 or 166)
 		setRoleBtn.Visible = ready
 	end
 
@@ -2789,7 +2791,9 @@ do
 		end)
 
 		local ok, res = pcall(function()
-			if remote:IsA("RemoteFunction") then
+			if role == "Sheriff" then
+				return remote:InvokeServer()
+			elseif remote:IsA("RemoteFunction") then
 				return remote:InvokeServer(target)
 			elseif remote:IsA("RemoteEvent") then
 				remote:FireServer(target)
@@ -2840,7 +2844,9 @@ do
 
 	setRoleBtn.MouseButton1Click:Connect(function()
 		if not selectedRole then return end
-		if selectedTarget and selectedTarget.Parent == Players then
+		if selectedRole == "Sheriff" then
+			task.spawn(setRole, selectedRole)
+		elseif selectedTarget and selectedTarget.Parent == Players then
 			task.spawn(setRole, selectedRole, selectedTarget)
 		else
 			selectedTarget = nil
