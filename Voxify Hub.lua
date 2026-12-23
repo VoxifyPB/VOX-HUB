@@ -20384,9 +20384,513 @@ do local _e = (getgenv and getgenv()) or _G; _e.__DexAgentReady = true end
 ]=====]
 
 ----------------------------------------------------------------------
--- Tab: Skins (client side, only you see them)
+-- Tab: Skins (Visual)
 ----------------------------------------------------------------------
 activePage = createTab("Skins", "🗡")
+
+;(function()
+	local playersService = game:GetService("Players")
+	local replicatedStorage = game:GetService("ReplicatedStorage")
+	local localPlayer = playersService.LocalPlayer
+	local seen, choice, added, originals = {}, {}, {}, {}
+	local lastId, seenBack = {}, {}
+	local unlockRun, unlocked = 0, false
+	local shared = {}
+	local httpService = game:GetService("HttpService")
+	-- one relay topic per server so script users can find each other
+	local topic = "https://ntfy.sh/potent-mm2-" .. game.JobId
+	local VISUALS = { SpecialMesh = true, SurfaceAppearance = true, Decal = true, Texture = true, ParticleEmitter = true, Trail = true, Beam = true, Attachment = true, PointLight = true }
+
+	-- require at game identity so the module can't see executor globals
+	local function gameRequire(module)
+		local old = getthreadidentity and getthreadidentity()
+		if setthreadidentity then setthreadidentity(2) end
+		local ok, result = pcall(require, module)
+		if setthreadidentity and old then setthreadidentity(old) end
+		return ok and result or nil
+	end
+
+	local function getWeapons()
+		local database = replicatedStorage:FindFirstChild("Database")
+		local sync = database and gameRequire(database.Sync)
+		return sync and sync.Weapons
+	end
+
+	local FILE = "PotentSkins.json"
+	local library = {}
+
+	-- rebuild a saved weapon look as a part with a file mesh
+	local function build(look)
+		local part = Instance.new("Part")
+		part.Size = Vector3.new(table.unpack(look.size))
+		local mesh = Instance.new("SpecialMesh")
+		mesh.MeshType = Enum.MeshType.FileMesh
+		mesh.MeshId, mesh.TextureId = look.mesh, look.texture
+		mesh.Scale = Vector3.new(table.unpack(look.scale))
+		mesh.Offset = Vector3.new(table.unpack(look.offset))
+		mesh.VertexColor = Vector3.new(table.unpack(look.tint))
+		mesh.Parent = part
+		return part
+	end
+
+	local function describe(part)
+		local mesh = part:FindFirstChildOfClass("SpecialMesh")
+		local size = { part.Size.X, part.Size.Y, part.Size.Z }
+		if part:IsA("MeshPart") then
+			local scale = part.Size / part.MeshSize
+			return { size = size, mesh = part.MeshId, texture = part.TextureID, scale = { scale.X, scale.Y, scale.Z }, offset = { 0, 0, 0 }, tint = { 1, 1, 1 } }
+		end
+		if not mesh then return nil end
+		return {
+			size = size,
+			mesh = mesh.MeshId,
+			texture = mesh.TextureId,
+			scale = { mesh.Scale.X, mesh.Scale.Y, mesh.Scale.Z },
+			offset = { mesh.Offset.X, mesh.Offset.Y, mesh.Offset.Z },
+			tint = { mesh.VertexColor.X, mesh.VertexColor.Y, mesh.VertexColor.Z },
+		}
+	end
+
+	-- keep every look that was seen so it survives rejoins
+	local function save(id, slot, part, extra)
+		local look = describe(part)
+		if not look then return end
+		for key, value in pairs(extra) do look[key] = value end
+		library[id] = library[id] or {}
+		library[id][slot] = look
+		pcall(writefile, FILE, httpService:JSONEncode(library))
+	end
+
+	pcall(function()
+		if not isfile(FILE) then return end
+		library = httpService:JSONDecode(readfile(FILE))
+		for id, entry in pairs(library) do
+			local held, back = entry.held, entry.back
+			if held then
+				seen[id] = { handle = build(held), grip = CFrame.new(table.unpack(held.grip)), sounds = held.sounds, saved = true }
+			end
+			if back then
+				seenBack[id] = { model = build(back), offset = CFrame.new(table.unpack(back.joint)), saved = true }
+			end
+		end
+	end)
+
+	local MESH_URL = "https://raw.githubusercontent.com/Lutosys/opensrc/refs/heads/main/mm2meshes.lua"
+	local MESH_FILE = "mm2data.lua"
+	local meshData, built = {}, {}
+
+	-- remote file is only a data table, so it gets nothing but value types
+	local function loadMeshData()
+		local source = isfile(MESH_FILE) and readfile(MESH_FILE)
+		if not source then
+			local response = request({ Url = MESH_URL, Method = "GET" })
+			if not response.Success then return warn("Failed to download mesh data.") end
+			source = response.Body
+		end
+		local chunk = loadstring(source)
+		if not chunk then return warn("Failed to compile mesh data.") end
+		setfenv(chunk, { CFrame = CFrame, Vector3 = Vector3, Vector2 = Vector2, Color3 = Color3, Enum = Enum })
+		local ok, result = pcall(chunk)
+		if not ok or type(result) ~= "table" then return warn("Bad mesh data.") end
+		meshData = result
+		writefile(MESH_FILE, source)
+	end
+
+	local function buildFromData(entry)
+		local root, mesh, decals = nil, nil, {}
+		for _, node in ipairs(entry.Display or {}) do
+			if node.Class == "Part" or node.Class == "MeshPart" then
+				root = root or node
+			elseif node.Class == "SpecialMesh" then
+				mesh = node.Props
+			elseif node.Class == "Decal" then
+				table.insert(decals, node.Props)
+			end
+		end
+		if not root then return nil end
+
+		local props, part = root.Props, nil
+		if root.Class == "MeshPart" then
+			part = game:GetService("AssetService"):CreateMeshPartAsync(props.MeshId)
+			part.TextureID = props.TextureID or ""
+		elseif mesh and mesh.MeshId then
+			part = Instance.new("Part")
+			local special = Instance.new("SpecialMesh")
+			special.MeshType = Enum.MeshType.FileMesh
+			special.MeshId, special.TextureId = mesh.MeshId, mesh.TextureId or ""
+			special.Scale, special.Offset = mesh.Scale, mesh.Offset or Vector3.zero
+			special.VertexColor = mesh.VertexColor or Vector3.one
+			special.Parent = part
+		else
+			return nil
+		end
+
+		part.Size, part.Color, part.Material = props.Size, props.Color, props.Material
+		for _, info in ipairs(decals) do
+			local decal = Instance.new("Decal")
+			decal.Texture, decal.Face, decal.Color3 = info.Texture, info.Face, info.Color3
+			decal.Parent = part
+		end
+		return part, mesh and mesh.MeshId or props.MeshId
+	end
+
+	-- guns need their own grip per base mesh
+	local function gripFor(meshId)
+		if meshId:find("79401392") then
+			return CFrame.fromMatrix(Vector3.new(0, -0.7, -0.3), Vector3.xAxis, Vector3.zAxis, -Vector3.yAxis)
+		elseif meshId:find("6600918074") then
+			return CFrame.new(1, -0.36, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0)
+		end
+		return CFrame.fromMatrix(Vector3.new(0, -0.5, 0.7), Vector3.xAxis, Vector3.yAxis, Vector3.zAxis)
+	end
+
+	local function attachmentOf(entry)
+		for _, child in ipairs(entry.Model and entry.Model.Children or {}) do
+			if child.Class == "Attachment" then return child.Props.RelCF end
+		end
+		return nil
+	end
+
+	-- build a weapon nobody in the server has, live copies still take priority
+	local function ensure(id)
+		local entry = meshData[id]
+		if built[id] or not entry or (seen[id] and not seen[id].saved) then return end
+		built[id] = true
+		local ok, model, meshId = pcall(buildFromData, entry)
+		if not ok or not model then return end
+		local isGun = entry.Meta and entry.Meta.ItemType == "Gun"
+		seen[id] = { handle = model, grip = isGun and gripFor(meshId) or nil, sounds = seen[id] and seen[id].sounds or {}, saved = true }
+		local joint = attachmentOf(entry)
+		if joint and not (seenBack[id] and not seenBack[id].saved) then
+			seenBack[id] = { model = model:Clone(), offset = joint, saved = true }
+		end
+	end
+
+	task.spawn(function()
+		local ok, err = pcall(loadMeshData)
+		if not ok then warn(err) end
+	end)
+
+	-- fill or clear the client inventory
+	local function setUnlocked(state)
+		unlockRun += 1
+		unlocked = state
+		if not state then table.clear(choice) end
+		local run = unlockRun
+		local weapons = getWeapons()
+		local profile = weapons and gameRequire(replicatedStorage.Modules.ProfileData)
+		if not profile then return end
+		local changed = replicatedStorage.Remotes.Inventory.InventoryDataChanged
+		local owned, count = profile.Weapons.Owned, 0
+		for id in pairs(state and weapons or added) do
+			if unlockRun ~= run then return end
+			if state and not owned[id] then
+				owned[id], added[id] = 1, true
+				changed:Fire("Weapons", id, 1)
+			elseif not state then
+				owned[id], added[id] = nil, nil
+				changed:Fire("Weapons", id, nil)
+			end
+			count += 1
+			if count % 25 == 0 then task.wait() end
+		end
+		if state then
+			local total = 0
+			for _ in pairs(added) do total += 1 end
+			cfg.notify("Unlocked " .. total .. " weapons", C.ink, "🗡", "Skins", "Unlocked")
+		end
+	end
+
+	local function getTools(player)
+		local tools = {}
+		for _, container in pairs({ player.Character, player:FindFirstChild("Backpack") }) do
+			for _, tool in ipairs(container:GetChildren()) do
+				if tool:IsA("Tool") and tool:GetAttribute("ItemID") and tool:FindFirstChild("Handle") then
+					table.insert(tools, tool)
+				end
+			end
+		end
+		return tools
+	end
+
+	-- remember the real look and sounds of every weapon that shows up in the server
+	local function capture(tool)
+		local id = tool:GetAttribute("ItemID")
+		if (seen[id] and not seen[id].saved) or tool:GetAttribute("PotentSkin") then return end
+		local handle = tool.Handle:Clone()
+		for _, child in ipairs(handle:GetDescendants()) do
+			if not VISUALS[child.ClassName] then child:Destroy() end
+		end
+		local sounds = {}
+		for _, child in ipairs(tool:GetDescendants()) do
+			if child:IsA("Sound") then sounds[child.Name] = child.SoundId end
+		end
+		seen[id] = { handle = handle, grip = tool.Grip, sounds = sounds }
+		save(id, "held", handle, { grip = { tool.Grip:GetComponents() }, sounds = sounds })
+	end
+
+	local function setGrip(player, tool, grip)
+		tool.Grip = grip
+		local hand = player.Character and player.Character:FindFirstChild("RightHand")
+		local weld = hand and hand:FindFirstChild("RightGrip")
+		if weld and weld.Part1 == tool.Handle then weld.C1 = grip end
+	end
+
+	local function apply(player, tool, id)
+		local data = seen[id]
+		if not data or tool:GetAttribute("PotentSkin") == id then return end
+		local handle = tool.Handle
+		local old = handle:FindFirstChild("PotentModel")
+		if old then old:Destroy() end
+		tool:SetAttribute("PotentSkin", id)
+		if not originals[tool] then
+			local sounds = {}
+			for _, child in ipairs(tool:GetDescendants()) do
+				if child:IsA("Sound") then sounds[child] = child.SoundId end
+			end
+			originals[tool] = { grip = tool.Grip, transparency = handle.Transparency, sounds = sounds }
+		end
+
+		local model = data.handle:Clone()
+		model.Name = "PotentModel"
+		model.Anchored, model.CanCollide, model.CanTouch, model.CanQuery, model.Massless = false, false, false, false, true
+		model.CFrame = handle.CFrame
+		local weld = Instance.new("Weld")
+		weld.Part0, weld.Part1, weld.Parent = handle, model, model
+		handle.Transparency = 1
+		model.Parent = handle
+
+		for _, child in ipairs(tool:GetDescendants()) do
+			if child:IsA("Sound") and data.sounds[child.Name] then child.SoundId = data.sounds[child.Name] end
+		end
+		if data.grip then setGrip(player, tool, data.grip) end
+	end
+
+
+	-- back weapons live in workspace and are tied to the torso by a RigidConstraint
+	local function getDisplays()
+		local displays = {}
+		local folder = workspace:FindFirstChild("WeaponDisplays")
+		for _, display in ipairs(folder and folder:GetChildren() or {}) do
+			local joint = display:FindFirstChildOfClass("RigidConstraint")
+			local body, own = joint and joint.Attachment0, joint and joint.Attachment1
+			local character = body and body.Parent and body.Parent.Parent
+			local player = character and playersService:GetPlayerFromCharacter(character)
+			if player and own then
+				local kind = display.Name == "KnifeDisplay" and "Knife" or "Gun"
+				table.insert(displays, { part = display, attachment = own, player = player, kind = kind })
+			end
+		end
+		return displays
+	end
+
+	local function captureBack(info)
+		local id = lastId[info.player.Name] and lastId[info.player.Name][info.kind]
+		if not id or (seenBack[id] and not seenBack[id].saved) or info.part:GetAttribute("PotentSkin") then return end
+		local model = info.part:Clone()
+		for _, child in ipairs(model:GetDescendants()) do
+			if not VISUALS[child.ClassName] then child:Destroy() end
+		end
+		seenBack[id] = { model = model, offset = info.attachment.CFrame }
+		save(id, "back", model, { joint = { info.attachment.CFrame:GetComponents() } })
+	end
+
+	local function applyBack(info, id)
+		local back, held = seenBack[id], seen[id]
+		if not (back or held) then return end
+		local part = info.part
+		local key = id .. (back and ":back" or ":held")
+		local model = part:FindFirstChild("PotentModel")
+
+		if not model or part:GetAttribute("PotentSkin") ~= key then
+			if model then model:Destroy() end
+			model = (back and back.model or held.handle):Clone()
+			model.Name = "PotentModel"
+			model.Anchored, model.CanCollide, model.CanTouch, model.CanQuery, model.Massless = false, false, false, false, true
+
+			-- line the skin's own attachment up with the one on the torso
+			local offset = back and info.attachment.CFrame * back.offset:Inverse() or CFrame.identity
+			model.CFrame = part.CFrame * offset
+			local weld = Instance.new("Weld")
+			weld.Part0, weld.Part1, weld.C0, weld.Parent = part, model, offset, model
+			model.Parent = part
+			part:SetAttribute("PotentSkin", key)
+		end
+
+		-- hide the real one locally but still follow when the game hides it
+		part.LocalTransparencyModifier = 1
+		model.Transparency = part.Transparency
+	end
+
+	local function restore(player, tool)
+		local original = originals[tool]
+		if not original then return end
+		local model = tool.Handle:FindFirstChild("PotentModel")
+		if model then model:Destroy() end
+		tool.Handle.Transparency = original.transparency
+		for sound, soundId in pairs(original.sounds) do sound.SoundId = soundId end
+		setGrip(player, tool, original.grip)
+		tool:SetAttribute("PotentSkin", nil)
+		originals[tool] = nil
+	end
+
+	local function restoreBack(info)
+		local model = info.part:FindFirstChild("PotentModel")
+		if not model then return end
+		model:Destroy()
+		info.part.LocalTransparencyModifier = 0
+		info.part:SetAttribute("PotentSkin", nil)
+	end
+
+	-- the server rejects unowned weapons, so keep those equips on the client
+	getgenv().PotentEquip = function(id)
+		local weapons = getWeapons()
+		local item = weapons and weapons[id]
+		if not item then return false end
+		choice[item.ItemType] = added[id] and id or nil
+		if added[id] and not (seen[id] or meshData[id]) then
+			task.defer(cfg.notify, "Model shows once this weapon is seen in a server", C.ink, "🗡", "Skins", item.ItemName)
+		end
+		return added[id] == true
+	end
+
+	if not getgenv().PotentEquipHooked then
+		getgenv().PotentEquipHooked = true
+		local equipRemote = replicatedStorage.Remotes.Inventory.Equip
+		local oldNamecall
+		oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+			if self == equipRemote and getnamecallmethod() == "FireServer" and not checkcaller() then
+				local id = ...
+				local old = getthreadidentity()
+				setthreadidentity(8)
+				local ok, blocked = pcall(getgenv().PotentEquip, id)
+				setthreadidentity(old)
+				setnamecallmethod("FireServer")
+				if ok and blocked then return end
+			end
+			return oldNamecall(self, ...)
+		end))
+	end
+
+	sectionLabel("Inventory")
+	toggle("Unlock All", "", false, function(state)
+		task.spawn(setUnlocked, state)
+	end)
+
+	local holder = card(90)
+	local info = Instance.new("TextLabel")
+	info.Size = UDim2.new(1, -20, 1, -12)
+	info.Position = UDim2.fromOffset(10, 6)
+	info.BackgroundTransparency = 1
+	info.Font = Enum.Font.Cartoon
+	info.TextSize = 18
+	info.TextWrapped = true
+	info.TextColor3 = C.ink
+	info.Text = "Only you and other players using the script can see each other's guns and knives."
+	info.Parent = holder
+
+
+	local function send(payload)
+		pcall(request, { Url = topic, Method = "POST", Body = httpService:JSONEncode(payload) })
+	end
+
+	-- only accept real weapons of the right type from the relay
+	local function validId(id, kind)
+		local weapons = getWeapons()
+		return type(id) == "string" and weapons[id] ~= nil and weapons[id].ItemType == kind and id or nil
+	end
+
+	task.spawn(function()
+		local lastSent, lastTime, since = "", 0, "10m"
+		while holder.Parent do
+			if unlocked then
+				local current = tostring(choice.Knife) .. tostring(choice.Gun)
+				if current ~= lastSent or os.time() - lastTime > 300 then
+					lastSent, lastTime = current, os.time()
+					send({ u = localPlayer.UserId, k = choice.Knife, g = choice.Gun })
+				end
+
+				local ok, response = pcall(request, { Url = topic .. "/json?poll=1&since=" .. since, Method = "GET" })
+				if ok and response.Success then
+					for line in response.Body:gmatch("[^\n]+") do
+						local decoded, message = pcall(httpService.JSONDecode, httpService, line)
+						if decoded and message.event == "message" then
+							since = message.id
+							local valid, data = pcall(httpService.JSONDecode, httpService, message.message)
+							if valid and type(data) == "table" and type(data.u) == "number" and data.u ~= localPlayer.UserId then
+								shared[data.u] = { Knife = validId(data.k, "Knife"), Gun = validId(data.g, "Gun"), time = message.time }
+							end
+						end
+					end
+				end
+			else
+				if lastTime > 0 then send({ u = localPlayer.UserId }) end
+				lastSent, lastTime, since = "", 0, "10m"
+				table.clear(shared)
+			end
+			task.wait(10)
+		end
+	end)
+
+	-- the knife left stuck in walls uses the chosen skin too
+	workspace.ChildAdded:Connect(function(child)
+		if child.Name ~= "StuckKnife" or not choice.Knife then return end
+		local backpack, character = localPlayer:FindFirstChild("Backpack"), localPlayer.Character
+		if not ((backpack and backpack:FindFirstChild("Knife")) or (character and character:FindFirstChild("Knife"))) then return end
+		local mesh = child:WaitForChild("Mesh", 3)
+		local data = seen[choice.Knife]
+		local source = data and data.handle:FindFirstChildOfClass("SpecialMesh")
+		if mesh and source then
+			mesh.MeshId, mesh.TextureId, mesh.Scale = source.MeshId, source.TextureId, source.Scale
+		end
+	end)
+
+	-- own picks, or what another script user in this server shared
+	local function getPick(player, kind)
+		if player == localPlayer then return choice[kind] end
+		local entry = shared[player.UserId]
+		if entry and os.time() - entry.time < 660 then return entry[kind] end
+		return nil
+	end
+
+	task.spawn(function()
+		local remote = replicatedStorage.Remotes.Gameplay:FindFirstChild("GetCurrentPlayerData")
+		while remote and holder.Parent do
+			local ok, data = pcall(remote.InvokeServer, remote)
+			for name, info in pairs(ok and type(data) == "table" and data or {}) do
+				lastId[name] = lastId[name] or {}
+				lastId[name].Knife, lastId[name].Gun = info.Knife, info.Gun
+			end
+			task.wait(5)
+		end
+	end)
+
+	task.spawn(function()
+		while holder.Parent do
+			for _, player in ipairs(playersService:GetPlayers()) do
+				for _, tool in ipairs(getTools(player)) do
+					pcall(capture, tool)
+					lastId[player.Name] = lastId[player.Name] or {}
+					lastId[player.Name][tool:GetAttribute("IsKnife") and "Knife" or "Gun"] = tool:GetAttribute("ItemID")
+					local id = getPick(player, tool:GetAttribute("IsKnife") and "Knife" or "Gun")
+					if id then
+						ensure(id)
+						pcall(apply, player, tool, id)
+					else
+						pcall(restore, player, tool)
+					end
+				end
+			end
+			for _, info in ipairs(getDisplays()) do
+				pcall(captureBack, info)
+				local id = getPick(info.player, info.kind)
+				if id then ensure(id) end
+				if id and (seenBack[id] or seen[id]) then pcall(applyBack, info, id) else pcall(restoreBack, info) end
+			end
+			task.wait(0.5)
+		end
+	end)
+end)()
 
 ----------------------------------------------------------------------
 -- Tab: Themes
