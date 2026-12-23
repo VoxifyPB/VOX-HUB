@@ -50,7 +50,7 @@ local cfg = {
 	lastTab    = "Combat",    -- tab that was open last time
 	serverHop  = false,       -- hop to a new server every 25-30 minutes
 	hopMinPlayers = 5,        -- minimum players in the server to hop into
-	buttonShape = "Circle",   -- open button shape: "Squircle" | "Square" | "Circle"
+	buttonShape = "Squircle", -- open button shape: "Squircle" | "Square" | "Circle"
 	noclip     = false,       -- Misc: walk through walls (not saved)
 	fly        = false,       -- Misc: fly (not saved)
 	flySpeed   = 50,          -- Misc: fly speed in studs per second
@@ -160,9 +160,18 @@ local function loadSettings()
 	-- main file first, the backup of the last good save if the main one is broken
 	local data = readJson(SAVE_FILE) or readJson(SAVE_FILE .. ".bak")
 	if typeof(data) ~= "table" then return end
+	-- features always start off, only the player's own autoload config turns them back on
+	local startsOff = {}
+	for _, key in ipairs({ "autoFarm", "killAll", "killAllAny", "shootMurderer", "sayFull", "serverHop", "resetOnFull",
+		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent",
+		"speedGlitch", "walkSpeed", "jumpPower", "espMurderer", "espSheriff", "espInnocent", "espTracers", "espGunDrop",
+		"mobileShoot", "mobileBomb", "mobileRage", "mobileKillAll", "mobileFlingMurd", "mobileFlingSheriff", "mobileTpGame",
+		"mobileTpLobby", "watermark" }) do
+		startsOff[key] = true
+	end
 	for _, key in ipairs(SAVED_KEYS) do
 		local v = data[key]
-		if v ~= nil and typeof(v) == typeof(cfg[key]) then
+		if not startsOff[key] and v ~= nil and typeof(v) == typeof(cfg[key]) then
 			cfg[key] = v
 		end
 	end
@@ -173,7 +182,7 @@ local function loadSettings()
 	cfg.farmSpeed = math.clamp(cfg.farmSpeed, 5, 120)
 	cfg.seeAmount = math.clamp(cfg.seeAmount, 0.1, 0.5)
 	cfg.buttonSeeAmount = math.clamp(cfg.buttonSeeAmount, 0.1, 0.5)
-	if cfg.buttonShape ~= "Squircle" and cfg.buttonShape ~= "Square" then cfg.buttonShape = "Circle" end
+	if cfg.buttonShape ~= "Circle" and cfg.buttonShape ~= "Square" then cfg.buttonShape = "Squircle" end
 	cfg.hopMinPlayers = math.clamp(math.floor(cfg.hopMinPlayers), 5, 10)
 	cfg.murderDistance = cfg.murderDistance < 10 and 24 or math.clamp(math.floor(cfg.murderDistance), 10, 60)
 	cfg.shootSize = math.clamp(cfg.shootSize, 60, 200)
@@ -400,16 +409,33 @@ local function stroke(inst, col, thick, trans)
 	return s
 end
 
-local function addPop(btn, down)
-	local sc = Instance.new("UIScale")
-	sc.Parent = btn
-	local target = down or 0.9
-	local function to(v)
-		TweenService:Create(sc, TweenInfo.new(0.1, Enum.EasingStyle.Quad), { Scale = v }):Play()
+-- a tap pops the button slightly bigger and bounces it back, it never goes smaller
+local function addPop(btn)
+	if btn:GetAttribute("Popped") then return end
+	btn:SetAttribute("Popped", true)
+
+	local scale = btn:FindFirstChildOfClass("UIScale")
+	if not scale then
+		scale = Instance.new("UIScale")
+		scale.Parent = btn
 	end
-	btn.MouseButton1Down:Connect(function() to(target) end)
-	btn.MouseButton1Up:Connect(function() to(1) end)
-	btn.MouseLeave:Connect(function() to(1) end)
+
+	local base = scale.Scale
+	local playing = false
+	btn.InputBegan:Connect(function(input)
+		local kind = input.UserInputType
+		if playing or (kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch) then return end
+		playing = true
+		base = scale.Scale
+
+		-- reverses = true returns to the exact starting size
+		local bounce = TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, true), { Scale = base * 1.1 })
+		bounce.Completed:Once(function()
+			scale.Scale = base
+			playing = false
+		end)
+		bounce:Play()
+	end)
 end
 
 local guiParent = PlayerGui
@@ -447,6 +473,16 @@ gui.DisplayOrder = 999999
 if not pcall(function() gui.Parent = guiParent end) then
 	gui.Parent = PlayerGui
 end
+
+-- animate every button, including ones created later
+gui.DescendantAdded:Connect(function(object)
+	if not object:IsA("GuiButton") then return end
+	task.defer(function()
+		-- invisible hit areas such as slider tracks are left alone
+		if object.BackgroundTransparency >= 1 and #object:GetChildren() == 0 and (not object:IsA("TextButton") or object.Text == "") then return end
+		addPop(object)
+	end)
+end)
 
 -- notifications: slide-in toast in the top right corner for 3 seconds with a sound.
 -- cfg.notify(text, color, icon, title, highlight): highlight is the part of text drawn in the color
@@ -791,25 +827,6 @@ do
 	cfg.applyTheme(cfg.theme)
 end
 
--- candy-cane stripe
-do
-	local SEGMENTS = 36
-	local stripe = Instance.new("Frame")
-	stripe.Size = UDim2.new(1, 0, 0, 4)
-	stripe.BackgroundTransparency = 1
-	stripe.ZIndex = 6
-	stripe.Parent = win
-	for i = 0, SEGMENTS - 1 do
-		local seg = Instance.new("Frame")
-		seg.Size = UDim2.new(1 / SEGMENTS, 0, 1, 0)
-		seg.Position = UDim2.new(i / SEGMENTS, 0, 0, 0)
-		seg.BackgroundColor3 = (i % 2 == 0) and C.accent or Color3.fromRGB(255, 255, 255)
-		seg.BorderSizePixel = 0
-		seg.ZIndex = 6
-		seg.Parent = stripe
-	end
-end
-
 -- header
 local header = Instance.new("Frame")
 header.Name = "Header"
@@ -866,28 +883,28 @@ local subtitle = Instance.new("TextLabel")
 subtitle.Size = UDim2.new(0, 220, 0, 14)
 subtitle.Position = UDim2.new(0, 62, 0, 27)
 subtitle.BackgroundTransparency = 1
-subtitle.Text = (game.PlaceId == 113882854711551 and "MMV" or "MM2") .. " · RightShift to toggle"
+subtitle.Text = (game.PlaceId == 113882854711551 and "MMV" or "MM2")
 subtitle.TextColor3 = C.inkSoft
 subtitle.TextSize = 11
 subtitle.Font = Enum.Font.GothamMedium
 subtitle.TextXAlignment = Enum.TextXAlignment.Left
 subtitle.Parent = header
 
-local minBtn = Instance.new("TextButton")
-minBtn.AnchorPoint = Vector2.new(1, 0.5)
-minBtn.Position = UDim2.new(1, -44, 0.5, 2)
-minBtn.Size = UDim2.new(0, 26, 0, 26)
-minBtn.BackgroundColor3 = C.glass
-minBtn.BackgroundTransparency = 0.2
-minBtn.Text = "–"
-minBtn.TextColor3 = C.ink
-minBtn.TextSize = 20
-minBtn.Font = Enum.Font.GothamBold
-minBtn.AutoButtonColor = false
-minBtn.Parent = header
-corner(minBtn, 8)
-stroke(minBtn, C.accent, 1, 0.75)
-addPop(minBtn)
+-- kept well away from the X so it is not tapped by mistake
+local statusBtn = Instance.new("TextButton")
+statusBtn.AnchorPoint = Vector2.new(1, 0.5)
+statusBtn.Position = UDim2.new(1, -66, 0.5, 2)
+statusBtn.Size = UDim2.new(0, 64, 0, 26)
+statusBtn.BackgroundColor3 = C.glass
+statusBtn.BackgroundTransparency = 0.2
+statusBtn.Text = "Status"
+statusBtn.TextColor3 = C.ink
+statusBtn.TextSize = 12
+statusBtn.Font = Enum.Font.GothamBold
+statusBtn.AutoButtonColor = false
+statusBtn.Parent = header
+corner(statusBtn, 8)
+stroke(statusBtn, C.accent, 1, 0.75)
 
 local closeBtn = Instance.new("TextButton")
 closeBtn.AnchorPoint = Vector2.new(1, 0.5)
@@ -20445,9 +20462,9 @@ end, 0.1)
 
 sectionLabel("Button Shape")
 modeSelector({ "Squircle", "Square", "Circle" }, cfg.buttonShape, {
-	Squircle = "Rounded square like the Delta open button.",
+	Squircle = "Rounded square like the Delta open button (default).",
 	Square   = "Sharp square open button.",
-	Circle   = "Round open button (default).",
+	Circle   = "Round open button.",
 }, function(name)
 	cfg.buttonShape = name
 	if cfg.applyButtonShape then cfg.applyButtonShape(name) end
@@ -20468,8 +20485,8 @@ do
 	mark.Position = UDim2.new(0, 16, 0, 62)
 	mark.Size = UDim2.new(0, 0, 0, 26)
 	mark.AutomaticSize = Enum.AutomaticSize.X
-	mark.BackgroundColor3 = C.glass
-	mark.BackgroundTransparency = 0.15
+	mark.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	mark.BackgroundTransparency = 0.3
 	mark.TextColor3 = C.ink
 	mark.TextSize = 13
 	mark.Font = Enum.Font.GothamBold
@@ -20518,12 +20535,15 @@ do
 	actionButton("Unload Vox Hub", unload)
 
 	local httpService = game:GetService("HttpService")
-	local FOLDER = "VoxHub_Configs"
+	-- one folder per account, so accounts on the same device never see each other's configs
+	local ROOT_FOLDER = "VoxHub_Configs"
+	local FOLDER = ROOT_FOLDER .. "/" .. LocalPlayer.UserId
 	local AUTOLOAD_FILE = FOLDER .. "/autoload.txt"
 	local LOAD_ORDER = { "mode", "slider", "toggle" }
 
 	local function hasFiles()
 		if writefile and readfile and isfile and makefolder and isfolder then
+			if not isfolder(ROOT_FOLDER) then makefolder(ROOT_FOLDER) end
 			if not isfolder(FOLDER) then makefolder(FOLDER) end
 			return true
 		end
@@ -20533,6 +20553,11 @@ do
 
 	local function configPath(name)
 		return FOLDER .. "/" .. name .. ".json"
+	end
+
+	-- a config made by another account does not belong here
+	local function isForeign(data)
+		return typeof(data) == "table" and data.owner ~= nil and data.owner ~= LocalPlayer.UserId
 	end
 
 	local function getAutoload()
@@ -20550,6 +20575,11 @@ do
 		local ok, data = pcall(function() return httpService:JSONDecode(readfile(configPath(name))) end)
 		if not ok or typeof(data) ~= "table" then
 			cfg.notify("That config is broken", C.accent, "⚠", "Configs")
+			return
+		end
+
+		if isForeign(data) then
+			cfg.notify("That config belongs to another account", C.accent, "⚠", "Configs")
 			return
 		end
 
@@ -20599,7 +20629,7 @@ do
 			cfg.notify("Type a config name", C.accent, "⚠", "Configs")
 			return
 		end
-		local data = { controls = {}, theme = cfg.theme }
+		local data = { controls = {}, theme = cfg.theme, owner = LocalPlayer.UserId }
 		for _, control in ipairs(cfg.controls) do
 			data.controls[control.key] = control.get()
 		end
@@ -20687,6 +20717,12 @@ do
 		for _, path in ipairs(listfiles(FOLDER)) do
 			local name = path:match("([^/\\]+)%.json$")
 			if not name then continue end
+			-- remove copies of other accounts' configs, their own originals stay in their folder
+			local ok, data = pcall(function() return httpService:JSONDecode(readfile(configPath(name))) end)
+			if ok and isForeign(data) then
+				if delfile then pcall(delfile, configPath(name)) end
+				continue
+			end
 			local row = Instance.new("TextButton")
 			row.Name = name
 			row.Size = UDim2.new(1, -8, 0, 30)
@@ -20784,24 +20820,14 @@ local function makeDraggable(frame, handle)
 end
 makeDraggable(win, header)
 
-local collapsed = false
-local barTween = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-
-minBtn.MouseButton1Click:Connect(function()
-	collapsed = not collapsed
-	minBtn.Text = collapsed and "+" or "–"
-	TweenService:Create(win, barTween, {
-		Size = UDim2.new(0, WIN_W, 0, collapsed and HEADER_H or WIN_H),
-	}):Play()
-end)
-
 -- floating open button (shown while the window is closed)
 local floatBtn = Instance.new("TextButton")
 floatBtn.Name = "OpenButton"
 floatBtn.Size = UDim2.new(0, 50, 0, 50)
 floatBtn.Position = cfg.loadPos("OpenButton", UDim2.new(0, 16, 0.5, -25))
 cfg.posButtons["OpenButton"] = floatBtn
-floatBtn.BackgroundColor3 = C.accent
+floatBtn.BackgroundColor3 = Color3.fromRGB(30, 36, 58)
+floatBtn.BackgroundTransparency = 0.3
 floatBtn.AutoButtonColor = false
 floatBtn.Text = "🎄"
 floatBtn.TextSize = 28
@@ -20822,13 +20848,145 @@ end
 cfg.applyButtonShape(cfg.buttonShape)
 stroke(floatBtn, Color3.fromRGB(255, 255, 255), 2, 0.15)
 
+-- V icon: written to the workspace once and loaded as a custom asset, the tree stays if that fails
+do
+	local ok, asset = pcall(function()
+		local decode = base64decode or crypt.base64decode
+		writefile("VoxHub_V.png", decode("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DZLlckGk0l8XuK+8AZg7FEBFCEyrLPEAtvkBJiwsfUmSDNy0aSMOHDiCer1ROTIwDCOcPj2GW2/93/jud7/HQebCj85w0UVLcPfdK3D69EQlK//CMMbp02OTmX+zGPfl0iUqAT/oU8r88wjgPPMAeihGmiUgLbCtWQg7RqxUpv37v8DOnTvQ399TOTIQyCsEly69EIODqwrkEpDsPxDgnntW4JprrsTERPUq/9I0xcBAL1599VW8885fpXFfX2rkn+usCCnjj+OcKjnua7G5AKYr4NItWGL/OZ9QHCO2du0jaLXahSJVzw2YmEjx4IODCMOILGLKKxsVVq5cCSCsZNuzfOBngKGhtbZxXyX5x62z9LxUeMoVsJX8qm5TmoUSBVAWK505ugIcUahsZODLL7+EN954A/39vZXznfNowChuvvlm3HTTTYXyRNMMRD7z72rceedvKtn1SCmFnp4mPvron3jiiccl8s8c99XJsA+q+WfGnPq2BCBvAOYhOkAtEgXvXIaHmBtFHCOWZSk2bBhBvT5FnlWlaAYoy2Z78OCDg4XSz2T/V6y4F5dddslk5V/V3n9fXwPbtm3F11/PatyXrecfl0aeocvGfS0GA+AyRoxavFTw97iQkEkGnjAXukxC2bZtCz7//ADq9XqlUEAJl8+caeGBB1bOqBAsn69evQZJklHk2ry//ziOcfLkaVvHX2rclwvRyyEDifzr6vBft5OAEOCX2TjEZYyY5AropKFljNghPP74VgwM9FZujFgYhpMzBH/1q19NnvwzK/9GK1f5l6YpLrigD88//xzef39W476kLEAqYcx0G209/zwHUAEUAML/TwXltxGCnCEQx4itXz+M0dHxSpKBeYVgHStXrp5mGADggQcGsXTphRWt/Msfh4fZcV8APe4rgb31l5n/TzH/XTXua7G4AGCU30YMSid/YjEKCpYxYm+++QZef303Bgb6KocCytRgvUKwrPwbHFyJsbGkcqG/LFPo7e3Bnj3/wNNP75zmshhCjfuyNf7gkoTMAwNYACG/hUoCupCB0hgx21BRkySyjhEbGRkuMulUxaro8grBb3/7Wtx5568nkctPf3ozfvzjn+DMmdHKJf/kZb8NPProZtdxXxn4NN/Ewe2j4H/WgevpDcA8uQISGSgZA7P1c2JBBQ5jxLZg375P0NPTU7l4elkhuGbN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"))
+		return getcustomasset("VoxHub_V.png")
+	end)
+	if ok and asset then
+		local icon = Instance.new("ImageLabel")
+		icon.AnchorPoint = Vector2.new(0.5, 0.5)
+		icon.Position = UDim2.new(0.5, 0, 0.5, 0)
+		icon.Size = UDim2.new(0.9, 0, 0.9, 0)
+		icon.BackgroundTransparency = 1
+		icon.Image = asset
+		icon.ZIndex = 11
+		icon.Parent = floatBtn
+		floatBtn.Text = ""
+	else
+		warn("V icon failed to load: " .. tostring(asset))
+	end
+end
+
 local function setOpen(open)
+	if cfg.statusPanel then cfg.statusPanel.Visible = false end
 	win.Visible = open
 	shadow.Visible = open
 	floatBtn.Visible = not open
 end
 
 closeBtn.MouseButton1Click:Connect(function() setOpen(false) end)
+
+-- status screen: replaces the menu until its X is tapped
+do
+	-- edit these: "up", "updating" or "down"
+	local status = {
+		MM2 = "up",
+		MMV = "up",
+	}
+	-- optional raw link to JSON shaped like the table above, so you can change it without a new script
+	local STATUS_URL = ""
+	local DOTS = { up = "🟢", updating = "🟡", down = "🔴" }
+
+	local panel = Instance.new("Frame")
+	panel.Name = "StatusPanel"
+	panel.Size = UDim2.new(0, WIN_W, 0, WIN_H)
+	panel.BackgroundColor3 = C.bgBot
+	panel.BackgroundTransparency = 0.3
+	panel.Active = true
+	panel.Visible = false
+	panel.ZIndex = 30
+	panel.Parent = gui
+	corner(panel, 14)
+	stroke(panel, Color3.fromRGB(245, 245, 245), 1.5, 0.4)
+	cfg.statusPanel = panel
+
+	local function text(parent, value, position, size, textSize, alignment)
+		local label = Instance.new("TextLabel")
+		label.Position = position
+		label.Size = size
+		label.BackgroundTransparency = 1
+		label.Text = value
+		label.TextColor3 = C.ink
+		label.TextSize = textSize
+		label.Font = Enum.Font.GothamBold
+		label.TextXAlignment = alignment or Enum.TextXAlignment.Left
+		label.TextTruncate = Enum.TextTruncate.AtEnd
+		label.ZIndex = 31
+		label.Parent = parent
+		return label
+	end
+
+	local center = Enum.TextXAlignment.Center
+	text(panel, "Status", UDim2.new(0, 16, 0, 10), UDim2.new(0, 120, 0, 26), 18)
+	text(panel, "🟢 Up    🟡 Updating    🔴 Down", UDim2.new(0, 16, 0, 40), UDim2.new(1, -32, 0, 20), 13)
+	local dots = {}
+	for index, name in ipairs({ "MMV", "MM2" }) do
+		local row = Instance.new("Frame")
+		row.Position = UDim2.new(0, 16, 0, 28 + index * 50)
+		row.Size = UDim2.new(1, -32, 0, 42)
+		row.BackgroundColor3 = C.glass
+		row.BackgroundTransparency = 0.7
+		row.BorderSizePixel = 0
+		row.ZIndex = 31
+		row.Parent = panel
+		corner(row, 9)
+
+		text(row, name, UDim2.new(0, 14, 0, 0), UDim2.new(1, -80, 1, 0), 16)
+		dots[name] = text(row, "", UDim2.new(1, -56, 0, 0), UDim2.new(0, 42, 1, 0), 18, center)
+	end
+
+	local note = text(panel, "We will always update when there is a bug, the game has updated, or if the game improves the anti-cheat.",
+		UDim2.new(0, 16, 0, 180), UDim2.new(1, -32, 0, 44), 13, center)
+	note.TextWrapped = true
+	note.Font = Enum.Font.Cartoon
+	note.TextSize = 16
+	note.TextTruncate = Enum.TextTruncate.None
+	note.TextColor3 = C.inkSoft
+
+	local function refresh()
+		for name, label in pairs(dots) do
+			label.Text = DOTS[status[name]] or DOTS.up
+		end
+	end
+
+	local back = Instance.new("TextButton")
+	back.AnchorPoint = Vector2.new(1, 0)
+	back.Position = UDim2.new(1, -12, 0, 11)
+	back.Size = UDim2.new(0, 26, 0, 26)
+	back.BackgroundColor3 = C.accent
+	back.Text = "×"
+	back.TextColor3 = C.ink
+	back.TextSize = 20
+	back.Font = Enum.Font.GothamBold
+	back.AutoButtonColor = false
+	back.ZIndex = 32
+	back.Parent = panel
+	corner(back, 8)
+	back.MouseButton1Click:Connect(function() setOpen(true) end)
+
+	statusBtn.MouseButton1Click:Connect(function()
+		setOpen(false)
+		floatBtn.Visible = false
+		refresh()
+		-- always the same spot in the middle of the screen, it cannot be dragged
+		panel.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
+		panel.Visible = true
+		if STATUS_URL == "" then return end
+
+		task.spawn(function()
+			local ok, data = pcall(function()
+				local response = request({ Url = STATUS_URL, Method = "GET" })
+				return game:GetService("HttpService"):JSONDecode(response.Body)
+			end)
+			if not ok then return warn("Status check failed: " .. tostring(data)) end
+			status = data
+			refresh()
+		end)
+	end)
+end
 
 do
 	local dragging, moved, startPos, startInput = false, false, nil, nil
@@ -21635,8 +21793,6 @@ end
 ---@param root BasePart
 ---@return Vector3
 function cfg.aimPoint(origin, root)
-	-- the target can despawn mid shot, an error here would swallow the shot
-	if not root.Parent then return root.Position, false end
 	local pos = cfg.prediction and cfg.predict(root, silentPing + 0.03) or root.Position
 	local lead = pos - root.Position
 	local ignore = {}
@@ -21647,25 +21803,10 @@ function cfg.aimPoint(origin, root)
 	for _, name in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head", "LowerTorso", "LeftUpperArm", "RightUpperArm", "LeftLowerLeg", "RightLowerLeg" }) do
 		local part = root.Parent:FindFirstChild(name)
 		if part and cfg.clearLine(origin, part.Position + lead, ignore) then
-			return part.Position + lead, true
+			return part.Position + lead
 		end
 	end
-	return pos, false
-end
-
----MMV shot: aim at a visible part, or move the origin beside the target when none is visible.
----@param origin CFrame
----@param root BasePart
----@return CFrame origin
----@return CFrame target
-function cfg.mmvShot(origin, root)
-	if not root.Parent then return origin, CFrame.new(root.Position) end
-	local pos, visible = cfg.aimPoint(origin.Position, root)
-	if not visible then
-		origin = wallbangOrigin(pos, root.AssemblyLinearVelocity, root.Parent)
-	end
-	-- aim slightly past the body so the ray never stops short of it
-	return origin, CFrame.new(pos + (pos - origin.Position).Unit * 2)
+	return pos
 end
 
 -- Rewrites the gun's Shoot remote so the aim point is always the murderer,
@@ -21705,9 +21846,6 @@ oldSilentNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self
 			end
 			local shotName = silentRoot.Parent and silentRoot.Parent.Name
 			if shotName then task.spawn(cfg.shotFired, shotName) end
-			if game.PlaceId == 113882854711551 and not cfg.wallbang then
-				args[1], args[2] = cfg.mmvShot((...), silentRoot)
-			end
 			setnamecallmethod("FireServer")
 			return oldSilentNamecall(self, unpack(args))
 		end
@@ -21746,11 +21884,7 @@ end
 
 -- Shoots the murderer from where we stand, no teleporting
 mobileShootAction = function()
-	if shootBusy then return end
-	if LocalPlayer:GetAttribute("Alive") ~= true then
-		cfg.notify("You are not alive in the round", C.accent, "⚠", "Shoot Murder")
-		return
-	end
+	if shootBusy or LocalPlayer:GetAttribute("Alive") ~= true then return end
 	local murderer = getMurderer()
 	local _, mRoot = nil, nil
 	if murderer then _, mRoot = aliveParts(murderer) end
@@ -21759,13 +21893,10 @@ mobileShootAction = function()
 		cfg.notify("You don't own Gun", C.accent, "⚠", "Missing item")
 		return
 	end
-	if not mRoot then
-		cfg.notify("No murderer found yet", C.accent, "⚠", "Shoot Murder")
-		return
-	end
+	if not mRoot then return end
 
 	shootBusy = true
-	local ok, err = pcall(function()
+	pcall(function()
 		if not equipTool(gun) then return end
 		local shoot = gun:FindFirstChild("Shoot")
 		local myChar = LocalPlayer.Character
@@ -21777,17 +21908,11 @@ mobileShootAction = function()
 		else
 			local attachment = hrp:FindFirstChild("GunRaycastAttachment")
 			local origin = attachment and attachment.WorldCFrame or hrp.CFrame
-			local from, target = origin, nil
-			if game.PlaceId == 113882854711551 then
-				from, target = cfg.mmvShot(origin, mRoot)
-			else
-				target = CFrame.new((cfg.aimPoint(origin.Position, mRoot)))
-			end
-			shoot:FireServer(from, target)
+			local pos = cfg.aimPoint(origin.Position, mRoot)
+			shoot:FireServer(origin, CFrame.new(pos))
 			cfg.shotFired(murderer.Name)
 		end
 	end)
-	if not ok then warn("Shoot Murder failed: " .. tostring(err)) end
 	task.wait(0.4)
 	shootBusy = false
 end
