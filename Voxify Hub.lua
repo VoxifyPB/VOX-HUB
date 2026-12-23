@@ -70,7 +70,8 @@ local cfg = {
 	predictionStrength = 100,
 	knifeAura  = false,       -- (murderer) stab everyone inside the radius
 	auraRadius = 20,
-	knifeSilent = false,      -- knife throws aim at the closest visible player
+	knifeSilent = false,      -- knife throws aim at the visible player nearest your aim
+	dontStab   = false,       -- knife aura only hits when you stab yourself
 	speedGlitch = false,
 	watermark  = false,       -- on-screen version, fps and ping
 	glitchSpeed = 35,         -- speed while jumping
@@ -123,7 +124,7 @@ local SAVED_KEYS  = { "autoFarm", "antiAFK", "autoLoad", "farmSpeed", "mode", "r
 	"espDistance", "espHealth", "espTracers", "espChams", "espFill", "espGunDrop",
 	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "lockHome", "lockButtons",
 	"projWeeks", "projDays", "projHours", "rateTokens", "rateSeconds", "seeThrough", "seeAmount", "buttonSee", "buttonSeeAmount",
-	"knifeAura", "auraRadius", "knifeSilent", "speedGlitch", "glitchSpeed", "walkSpeed", "jumpPower", "watermark" }
+	"knifeAura", "auraRadius", "knifeSilent", "dontStab", "speedGlitch", "glitchSpeed", "walkSpeed", "jumpPower", "watermark" }
 
 -- Only the newest execution may write the save file. An older copy that is still running
 -- would otherwise overwrite your settings with its stale values.
@@ -162,7 +163,7 @@ local function loadSettings()
 	-- features always start off, only the player's own autoload config turns them back on
 	local startsOff = {}
 	for _, key in ipairs({ "autoFarm", "killAll", "shootMurderer", "sayFull", "serverHop", "resetOnFull",
-		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent",
+		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent", "dontStab",
 		"speedGlitch", "walkSpeed", "jumpPower", "espMurderer", "espSheriff", "espInnocent", "espTracers", "espGunDrop",
 		"mobileShoot", "mobileBomb", "mobileRage", "mobileKillAll", "mobileFlingMurd", "mobileFlingSheriff", "mobileTpGame",
 		"mobileTpLobby", "watermark" }) do
@@ -2245,12 +2246,17 @@ toggle("Knife Aura", "stabs players near you", cfg.knifeAura, function(s)
 	saveSettings()
 end)
 
+toggle("Dont Stab", "Kill Aura waits until you click to stab", cfg.dontStab, function(s)
+	cfg.dontStab = s
+	saveSettings()
+end)
+
 slider("Aura Radius", 5, 200, cfg.auraRadius, "", function(v)
 	cfg.auraRadius = v
 	saveSettings()
 end)
 
-toggle("Knife Silent Aim", "throws hit the visible player you look at", cfg.knifeSilent, function(s)
+toggle("Knife Silent Aim", "throws go to the visible player you aim at", cfg.knifeSilent, function(s)
 	cfg.knifeSilent = s
 	saveSettings()
 end)
@@ -22081,7 +22087,15 @@ do
 		local lastStab = 0
 		while cfg.alive() do
 			task.wait(0.05)
-			if not cfg.knifeAura or actionBusy or os.clock() - lastStab < 0.9 then continue end
+			if not cfg.knifeAura or actionBusy then continue end
+			local manual = cfg.dontStab
+			if manual then
+				-- only react to a stab the player just made
+				if os.clock() - (cfg.stabClickAt or -10) > 0.3 then continue end
+				cfg.stabClickAt = nil
+			elseif os.clock() - lastStab < 0.9 then
+				continue
+			end
 
 			local knife = findTool(LocalPlayer, "Knife")
 			local _, hrp = aliveParts(LocalPlayer)
@@ -22095,7 +22109,9 @@ do
 					table.insert(targets, root)
 				end
 			end
-			if #targets == 0 or not equipTool(knife) then continue end
+			-- with Dont Stab the knife is never drawn for you
+			if #targets == 0 or (manual and knife.Parent ~= LocalPlayer.Character) then continue end
+			if not manual and not equipTool(knife) then continue end
 
 			local events = knife:FindFirstChild("Events")
 			local stabbed = events and events:FindFirstChild("KnifeStabbed")
@@ -22103,7 +22119,8 @@ do
 			if not (stabbed and touched) then continue end
 
 			lastStab = os.clock()
-			stabbed:FireServer()
+			-- the player's click already sent the stab
+			if not manual then stabbed:FireServer() end
 			task.wait(0.08)
 			for _, root in ipairs(targets) do
 				touched:FireServer(root)
@@ -22117,14 +22134,20 @@ do
 			local best, bestDist, bestScore = nil, 0, math.huge
 			local _, hrp = aliveParts(LocalPlayer)
 			if cfg.knifeSilent and hrp and findTool(LocalPlayer, "Knife") then
+				local camera = workspace.CurrentCamera
+				local aim = camera.CFrame.LookVector
+				if UserInputService.MouseEnabled then
+					local mouse = UserInputService:GetMouseLocation()
+					aim = camera:ViewportPointToRay(mouse.X, mouse.Y).Direction.Unit
+				end
 				for _, player in ipairs(Players:GetPlayers()) do
 					if player == LocalPlayer or not isRoundAlive(player) then continue end
 					local _, root = aliveParts(player)
 					if not root then continue end
 					local dist = (root.Position - hrp.Position).Magnitude
-					local camera = workspace.CurrentCamera
 					local direction = (root.Position - camera.CFrame.Position).Unit
-					local score = math.acos(math.clamp(camera.CFrame.LookVector:Dot(direction), -1, 1)) * 50 + dist
+					-- aim angle matters most, distance only breaks near ties
+					local score = math.acos(math.clamp(aim:Dot(direction), -1, 1)) * 500 + dist
 					if score >= bestScore then continue end
 
 					local _, visible = cfg.visibleOffset(hrp.Position, root)
@@ -22296,25 +22319,55 @@ function cfg.aimPoint(origin, root)
 	return pos
 end
 
+---Point a knife throw at the chosen player. Arguments are (origin, target).
+---@param args table
+local function redirectThrow(args)
+	local knifeRoot = cfg.knifeRoot
+	local origin = args[1]
+	local originType = typeof(origin)
+	if originType ~= "CFrame" and originType ~= "Vector3" then return end
+	if originType == "CFrame" then origin = origin.Position end
+
+	local pos = knifeRoot.Position
+	if cfg.prediction then
+		pos = cfg.predict(knifeRoot, silentPing + cfg.knifeLead)
+		-- second pass: flight time to where the target will be, not where it is
+		pos = cfg.predict(knifeRoot, silentPing + (pos - origin).Magnitude / 96)
+	end
+	pos += cfg.visibleOffset(origin, knifeRoot)
+	args[2] = typeof(args[2]) == "Vector3" and pos or CFrame.new(pos)
+end
+
+-- catches remotes fired as remote.FireServer(remote, ...), which __namecall never sees
+local oldFireServer
+oldFireServer = hookfunction(Instance.new("RemoteEvent").FireServer, newcclosure(function(self, ...)
+	if not checkcaller() and typeof(self) == "Instance" and cfg.alive() then
+		if self.Name == "KnifeStabbed" then
+			cfg.stabClickAt = os.clock()
+		elseif self.Name == "KnifeThrown" and cfg.knifeSilent and cfg.knifeRoot then
+			local args = table.pack(...)
+			redirectThrow(args)
+			return oldFireServer(self, table.unpack(args, 1, args.n))
+		end
+	end
+	return oldFireServer(self, ...)
+end))
+
 -- Rewrites the gun's Shoot remote so the aim point is always the murderer,
 -- and with wallbang the origin is moved beside him so no wall is in the way
 local oldSilentNamecall
 oldSilentNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-	local knifeRoot = cfg.knifeRoot
-	if cfg.knifeSilent and knifeRoot and not checkcaller() and getnamecallmethod() == "FireServer"
-		and typeof(self) == "Instance" and self.Name == "KnifeThrown" and cfg.alive() then
-		local args = { ... }
-		local pos = knifeRoot.Position
-		if cfg.prediction then
-			pos = cfg.predict(knifeRoot, silentPing + cfg.knifeLead)
-			-- second pass: flight time to where the target will be, not where it is
-			pos = cfg.predict(knifeRoot, silentPing + (pos - args[1].Position).Magnitude / 96)
+	if not checkcaller() and getnamecallmethod() == "FireServer" and typeof(self) == "Instance" and cfg.alive() then
+		if self.Name == "KnifeStabbed" then
+			cfg.stabClickAt = os.clock()
+		elseif self.Name == "KnifeThrown" and cfg.knifeSilent and cfg.knifeRoot then
+			local args = table.pack(...)
+			redirectThrow(args)
+			-- the raycasts above changed the namecall method
+			setnamecallmethod("FireServer")
+			return oldSilentNamecall(self, table.unpack(args, 1, args.n))
 		end
-		pos += cfg.visibleOffset(args[1].Position, knifeRoot)
-		args[2] = CFrame.new(pos)
-		-- the raycasts above changed the namecall method
 		setnamecallmethod("FireServer")
-		return oldSilentNamecall(self, unpack(args))
 	end
 	if (cfg.silentAim or cfg.wallbang) and silentRoot and not checkcaller() and getnamecallmethod() == "FireServer"
 		and typeof(self) == "Instance" and self.Name == "Shoot" and cfg.alive() then
