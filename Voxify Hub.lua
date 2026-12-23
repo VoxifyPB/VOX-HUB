@@ -21635,6 +21635,8 @@ end
 ---@param root BasePart
 ---@return Vector3
 function cfg.aimPoint(origin, root)
+	-- the target can despawn mid shot, an error here would swallow the shot
+	if not root.Parent then return root.Position, false end
 	local pos = cfg.prediction and cfg.predict(root, silentPing + 0.03) or root.Position
 	local lead = pos - root.Position
 	local ignore = {}
@@ -21645,10 +21647,25 @@ function cfg.aimPoint(origin, root)
 	for _, name in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head", "LowerTorso", "LeftUpperArm", "RightUpperArm", "LeftLowerLeg", "RightLowerLeg" }) do
 		local part = root.Parent:FindFirstChild(name)
 		if part and cfg.clearLine(origin, part.Position + lead, ignore) then
-			return part.Position + lead
+			return part.Position + lead, true
 		end
 	end
-	return pos
+	return pos, false
+end
+
+---MMV shot: aim at a visible part, or move the origin beside the target when none is visible.
+---@param origin CFrame
+---@param root BasePart
+---@return CFrame origin
+---@return CFrame target
+function cfg.mmvShot(origin, root)
+	if not root.Parent then return origin, CFrame.new(root.Position) end
+	local pos, visible = cfg.aimPoint(origin.Position, root)
+	if not visible then
+		origin = wallbangOrigin(pos, root.AssemblyLinearVelocity, root.Parent)
+	end
+	-- aim slightly past the body so the ray never stops short of it
+	return origin, CFrame.new(pos + (pos - origin.Position).Unit * 2)
 end
 
 -- Rewrites the gun's Shoot remote so the aim point is always the murderer,
@@ -21688,6 +21705,9 @@ oldSilentNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self
 			end
 			local shotName = silentRoot.Parent and silentRoot.Parent.Name
 			if shotName then task.spawn(cfg.shotFired, shotName) end
+			if game.PlaceId == 113882854711551 and not cfg.wallbang then
+				args[1], args[2] = cfg.mmvShot((...), silentRoot)
+			end
 			setnamecallmethod("FireServer")
 			return oldSilentNamecall(self, unpack(args))
 		end
@@ -21726,7 +21746,11 @@ end
 
 -- Shoots the murderer from where we stand, no teleporting
 mobileShootAction = function()
-	if shootBusy or LocalPlayer:GetAttribute("Alive") ~= true then return end
+	if shootBusy then return end
+	if LocalPlayer:GetAttribute("Alive") ~= true then
+		cfg.notify("You are not alive in the round", C.accent, "⚠", "Shoot Murder")
+		return
+	end
 	local murderer = getMurderer()
 	local _, mRoot = nil, nil
 	if murderer then _, mRoot = aliveParts(murderer) end
@@ -21735,10 +21759,13 @@ mobileShootAction = function()
 		cfg.notify("You don't own Gun", C.accent, "⚠", "Missing item")
 		return
 	end
-	if not mRoot then return end
+	if not mRoot then
+		cfg.notify("No murderer found yet", C.accent, "⚠", "Shoot Murder")
+		return
+	end
 
 	shootBusy = true
-	pcall(function()
+	local ok, err = pcall(function()
 		if not equipTool(gun) then return end
 		local shoot = gun:FindFirstChild("Shoot")
 		local myChar = LocalPlayer.Character
@@ -21750,11 +21777,17 @@ mobileShootAction = function()
 		else
 			local attachment = hrp:FindFirstChild("GunRaycastAttachment")
 			local origin = attachment and attachment.WorldCFrame or hrp.CFrame
-			local pos = cfg.aimPoint(origin.Position, mRoot)
-			shoot:FireServer(origin, CFrame.new(pos))
+			local from, target = origin, nil
+			if game.PlaceId == 113882854711551 then
+				from, target = cfg.mmvShot(origin, mRoot)
+			else
+				target = CFrame.new((cfg.aimPoint(origin.Position, mRoot)))
+			end
+			shoot:FireServer(from, target)
 			cfg.shotFired(murderer.Name)
 		end
 	end)
+	if not ok then warn("Shoot Murder failed: " .. tostring(err)) end
 	task.wait(0.4)
 	shootBusy = false
 end
