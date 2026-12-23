@@ -5,7 +5,7 @@
 -- ============================================================
 do
 	local slot = [==[
-loadstring(game:HttpGet("https://raw.githubusercontent.com/ianmuthui513-a11y/MM2-HUB-2/refs/heads/main/ChristmasAutofarm_v4.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/VoxifyPB/VOX-HUB/refs/heads/main/Voxify%20Hub.lua"))()
 ]==]
 	pcall(function() getgenv().NormalAutofarmAutoLoadCode = slot end)
 	AUTOLOAD_CODE_FALLBACK = slot
@@ -26,6 +26,12 @@ local VirtualUser        = game:GetService("VirtualUser")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
+
+-- only MM2 and MMV are supported
+if game.GameId ~= 66654135 and game.PlaceId ~= 142823291 and game.PlaceId ~= 113882854711551 then
+	LocalPlayer:Kick("Wrong place ID, join MM2/MMV")
+	return
+end
 
 local cfg = {
 	autoFarm   = false,
@@ -263,7 +269,7 @@ do
 	local function buildBoot(code, mm2Only)
 		local head = ""
 		if mm2Only then
-			head = "if game.PlaceId ~= " .. MM2_PLACE .. " and game.GameId ~= " .. MM2_UNIVERSE .. " then return end\n"
+			head = "if game.PlaceId ~= " .. MM2_PLACE .. " and game.PlaceId ~= 113882854711551 and game.GameId ~= " .. MM2_UNIVERSE .. " then return end\n"
 		end
 		return head
 			.. "local g = getgenv and getgenv() or _G\n"
@@ -851,7 +857,7 @@ title.Parent = header
 local statusDot = Instance.new("Frame")
 statusDot.Size = UDim2.new(0, 7, 0, 7)
 statusDot.Position = UDim2.new(0, 49, 0, 31)
-statusDot.BackgroundColor3 = C.inkSoft
+statusDot.BackgroundColor3 = C.green
 statusDot.BorderSizePixel = 0
 statusDot.Parent = header
 corner(statusDot, 4)
@@ -860,7 +866,7 @@ local subtitle = Instance.new("TextLabel")
 subtitle.Size = UDim2.new(0, 220, 0, 14)
 subtitle.Position = UDim2.new(0, 62, 0, 27)
 subtitle.BackgroundTransparency = 1
-subtitle.Text = "mm2 · RightShift to toggle"
+subtitle.Text = (game.PlaceId == 113882854711551 and "MMV" or "MM2") .. " · RightShift to toggle"
 subtitle.TextColor3 = C.inkSoft
 subtitle.TextSize = 11
 subtitle.Font = Enum.Font.GothamMedium
@@ -1360,12 +1366,8 @@ activePage = createTab("Farm", "🌲")
 sectionLabel("Harvest")
 toggle("Auto Farm", "collect every snow token", cfg.autoFarm, function(s)
 	cfg.autoFarm = s
-	TweenService:Create(statusDot, TweenInfo.new(0.2), {
-		BackgroundColor3 = s and C.green or C.inkSoft,
-	}):Play()
 	saveSettings()
 end)
-statusDot.BackgroundColor3 = cfg.autoFarm and C.green or C.inkSoft
 
 toggle("Reset on Full Bag", "innocent only, murderer/sheriff keep role", cfg.resetOnFull, function(s)
 	cfg.resetOnFull = s
@@ -21117,7 +21119,7 @@ end
 ---@param to Vector3
 ---@param ignore table
 ---@return boolean
-function cfg.clearLine(from, to, ignore)
+function cfg.clearLineMM2(from, to, ignore)
 	local filter = table.clone(ignore)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
@@ -21136,6 +21138,34 @@ function cfg.clearLine(from, to, ignore)
 	end
 	return false
 end
+
+---MMV version: same rules as the game's WeaponService raycast.
+---@param from Vector3
+---@param to Vector3
+---@param ignore table
+---@return boolean
+function cfg.clearLineMMV(from, to, ignore)
+	local filter = table.clone(ignore)
+	-- the game lets bullets pass through these
+	for _, part in ipairs(game:GetService("CollectionService"):GetTagged("WeaponPassthrough")) do
+		table.insert(filter, part)
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+
+	for _ = 1, 32 do
+		params.FilterDescendantsInstances = filter
+		local hit = workspace:Raycast(from, to - from, params)
+		if not hit then return true end
+
+		if hit.Instance.Transparency ~= 1 then return false end
+		table.insert(filter, hit.Instance)
+	end
+	return false
+end
+
+-- pick the raycast for the current game
+cfg.clearLine = game.PlaceId == 113882854711551 and cfg.clearLineMMV or cfg.clearLineMM2
 
 ---Pick the first body part that can be seen from `origin`.
 ---@param origin Vector3
@@ -21577,6 +21607,12 @@ function cfg.predict(root, t)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = ignore
+	if game.PlaceId == 113882854711551 then
+		for _, part in ipairs(game:GetService("CollectionService"):GetTagged("WeaponPassthrough")) do
+			table.insert(ignore, part)
+		end
+		params.FilterDescendantsInstances = ignore
+	end
 
 	local offset = flat * t
 	local wall = workspace:Raycast(position, offset, params)
@@ -21592,6 +21628,27 @@ function cfg.predict(root, t)
 		aim += Vector3.new(0, drop, 0)
 	end
 	return aim
+end
+
+---Best point to shoot: the first body part still visible where the target will be.
+---@param origin Vector3
+---@param root BasePart
+---@return Vector3
+function cfg.aimPoint(origin, root)
+	local pos = cfg.prediction and cfg.predict(root, silentPing + 0.03) or root.Position
+	local lead = pos - root.Position
+	local ignore = {}
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player.Character then table.insert(ignore, player.Character) end
+	end
+
+	for _, name in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head", "LowerTorso", "LeftUpperArm", "RightUpperArm", "LeftLowerLeg", "RightLowerLeg" }) do
+		local part = root.Parent:FindFirstChild(name)
+		if part and cfg.clearLine(origin, part.Position + lead, ignore) then
+			return part.Position + lead
+		end
+	end
+	return pos
 end
 
 -- Rewrites the gun's Shoot remote so the aim point is always the murderer,
@@ -21617,14 +21674,13 @@ oldSilentNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self
 	if (cfg.silentAim or cfg.wallbang) and silentRoot and not checkcaller() and getnamecallmethod() == "FireServer"
 		and typeof(self) == "Instance" and self.Name == "Shoot" and cfg.alive() then
 		local parent = self.Parent
-		if parent and parent.ClassName == "Tool" then
+		if parent and parent.ClassName == "Tool" and typeof((...)) == "CFrame" then
 			local args = { ... }
-			local pos = silentRoot.Position
-			if cfg.prediction then
-				pos = cfg.predict(silentRoot, silentPing + 0.03)
-			end
+			local pos
 			if not cfg.wallbang then
-				pos += cfg.visibleOffset(args[1].Position, silentRoot)
+				pos = cfg.aimPoint(args[1].Position, silentRoot)
+			else
+				pos = cfg.prediction and cfg.predict(silentRoot, silentPing + 0.03) or silentRoot.Position
 			end
 			args[2] = CFrame.new(pos)
 			if cfg.wallbang then
@@ -21642,7 +21698,7 @@ end))
 ----------------------------------------------------------------------
 -- Mobile buttons
 ----------------------------------------------------------------------
-local BOMB_COOLDOWN = 20 -- seconds, my own value: the game has no Bomb Jump to read one from
+local BOMB_COOLDOWN = 22 -- seconds, matches the FakeBomb client firerate
 local bombReadyAt   = 0
 local shootBusy     = false
 local lastGunImage  = nil
@@ -21694,12 +21750,7 @@ mobileShootAction = function()
 		else
 			local attachment = hrp:FindFirstChild("GunRaycastAttachment")
 			local origin = attachment and attachment.WorldCFrame or hrp.CFrame
-			local pos = mRoot.Position
-			if cfg.prediction then
-				pos = cfg.predict(mRoot, silentPing + 0.03)
-			end
-			-- aim at whichever body part is actually showing
-			pos += cfg.visibleOffset(origin.Position, mRoot)
+			local pos = cfg.aimPoint(origin.Position, mRoot)
 			shoot:FireServer(origin, CFrame.new(pos))
 			cfg.shotFired(murderer.Name)
 		end
@@ -21732,26 +21783,37 @@ mobileBombAction = function()
 	local function jump()
 		local power = hum.UseJumpPower and math.max(hum.JumpPower, 50)
 			or math.sqrt(2 * workspace.Gravity * math.max(hum.JumpHeight, 7.2))
+		-- leave the floor state first, otherwise the ground cancels the velocity
+		hum.Jump = true
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
 		local v = hrp.AssemblyLinearVelocity
 		hrp.AssemblyLinearVelocity = Vector3.new(v.X, power, v.Z)
-		hum:ChangeState(Enum.HumanoidStateType.Jumping)
 	end
 
 	task.spawn(function()
 		local thrown = pcall(function()
+			jump()
+
 			-- parenting also works for bombs kept in the Toys folder
 			if bomb.Parent ~= char then
-				bomb.Parent = char
-				task.wait(0.1)
+				-- put away whatever is held so only the bomb is in hand
+				hum:UnequipTools()
+				-- bombs kept in Toys go into the hotbar first, then get equipped
+				bomb.Parent = backpack
+				hum:EquipTool(bomb)
 			end
-			local remote = bomb:FindFirstChild("Remote")
+			local remote = bomb:WaitForChild("Remote", 1)
 			assert(remote and bomb.Parent == char, "bomb not equipped")
 
+			task.wait(0.13)
+			remote:FireServer(CFrame.new(hrp.Position - Vector3.new(0, 3, 0)), 50)
+			-- give the server just long enough to spawn the bomb
+			task.wait(math.clamp(silentPing + 0.03, 0.08, 0.25))
 			jump()
-			task.wait(0.12)
-			remote:FireServer(CFrame.new(hrp.Position - Vector3.new(0, 2.5, 0)), 50)
-			task.wait(0.22)
-			jump()
+
+			-- put the bomb away once the jump is done
+			task.wait(0.1)
+			hum:UnequipTools()
 		end)
 		if not thrown then
 			bombReadyAt = 0
