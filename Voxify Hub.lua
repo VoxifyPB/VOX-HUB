@@ -2227,7 +2227,7 @@ toggle("Silent Aim", "your gun shots hit the murderer", cfg.silentAim, function(
 	saveSettings()
 end)
 
-toggle("Silent Shots", "Shoot button puts the gun away after firing", cfg.silentShots, function(s)
+toggle("Silent Shots", "gun is put away the moment you shoot", cfg.silentShots, function(s)
 	cfg.silentShots = s
 	saveSettings()
 end)
@@ -22472,6 +22472,21 @@ local function redirectThrow(args)
 	args[2] = typeof(args[2]) == "Vector3" and pos or CFrame.new(pos)
 end
 
+---Silent Shots: put the gun away the moment its Shoot remote has fired.
+---@param shoot Instance
+function cfg.silentUnequip(shoot)
+	if not (cfg.silentShots and cfg.alive()) then return end
+	local gun = shoot.Parent
+	local char = LocalPlayer.Character
+	if not (gun and gun.ClassName == "Tool" and char and gun.Parent == char) then return end
+
+	-- deferred so the shot is sent first, then the unequip
+	task.defer(function()
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then hum:UnequipTools() end
+	end)
+end
+
 ---Whether this FireServer call is a gun shot that should be redirected.
 ---@return boolean
 local function isGunShot(self, ...)
@@ -22508,6 +22523,9 @@ oldFireServer = hookfunction(Instance.new("RemoteEvent").FireServer, newcclosure
 			return oldFireServer(self, table.unpack(args, 1, args.n))
 		end
 	end
+	if not checkcaller() and typeof(self) == "Instance" and self.Name == "Shoot" then
+		cfg.silentUnequip(self)
+	end
 	if not checkcaller() and isGunShot(self, ...) then
 		local args = table.pack(...)
 		redirectShot(self, args)
@@ -22530,6 +22548,10 @@ oldSilentNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self
 			setnamecallmethod("FireServer")
 			return oldSilentNamecall(self, table.unpack(args, 1, args.n))
 		end
+		setnamecallmethod("FireServer")
+	end
+	if not checkcaller() and getnamecallmethod() == "FireServer" and typeof(self) == "Instance" and self.Name == "Shoot" then
+		cfg.silentUnequip(self)
 		setnamecallmethod("FireServer")
 	end
 	if not checkcaller() and getnamecallmethod() == "FireServer" and isGunShot(self, ...) then
@@ -22601,11 +22623,7 @@ mobileShootAction = function()
 			cfg.shotFired(murderer.Name)
 		end
 
-		if cfg.silentShots then
-			task.wait(0.05) -- let the shot leave before the gun is put away
-			local hum = myChar:FindFirstChildOfClass("Humanoid")
-			if hum then hum:UnequipTools() end
-		end
+		cfg.silentUnequip(shoot)
 	end)
 	task.wait(0.4)
 	shootBusy = false
