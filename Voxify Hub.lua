@@ -35,8 +35,8 @@ end
 
 local cfg = {
 	autoFarm   = false,
-	antiAFK    = true,
-	autoLoad   = true,        -- re-run the loadstring at the top after every teleport / rejoin
+	antiAFK    = false,
+	autoLoad   = false,       -- re-run the loadstring at the top after every teleport / rejoin
 	farmSpeed  = 30,
 	loopDelay  = 0.16,
 	mode       = "Teleport",  -- "Teleport" | "Walking" | "Fast"
@@ -54,19 +54,19 @@ local cfg = {
 	fly        = false,       -- Misc: fly (not saved)
 	flySpeed   = 50,          -- Misc: fly speed in studs per second
 	theme      = "Default",   -- "Default" or the asset id of the background theme
-	seeThrough = true,       -- transparent window (hides the theme)
+	seeThrough = false,      -- transparent window (hides the theme)
 	seeAmount  = 0.3,         -- window transparency, 0.1 to 0.5
 	resetOnFull = false,      -- reset the character when the bag is full (innocent only)
 	autoGrabGun = false,      -- picks up the dropped gun
 	fling      = false,       -- while farming: fling players who get close
 	avoidMurder = false,      -- farm: skip coins near the murderer
 	murderDistance = 24,      -- avoid radius in studs (coins inside are skipped, inside 2x are less attractive)
-	avoidContested = true,    -- farm: skip coins another player is heading to (comes back if they miss it)
+	avoidContested = false,   -- farm: skip coins another player is heading to (comes back if they miss it)
 	autoVote   = false,       -- lobby: vote for 1 random map every vote
-	periodicPause = true,     -- farm: stop for 2s every 20-25s so other players can collect
+	periodicPause = false,    -- farm: stop for 2s every 20-25s so other players can collect
 	silentAim  = false,      -- gun shots always aim at the murderer
 	wallbang   = false,       -- gun shots go through walls and always hit the murderer
-	prediction = true,        -- lead the murderer by your ping
+	prediction = false,       -- lead the murderer by your ping
 	predictionStrength = 100,
 	knifeAura  = false,       -- (murderer) stab everyone inside the radius
 	auraRadius = 20,
@@ -80,19 +80,19 @@ local cfg = {
 	espMurderer = false,
 	espSheriff  = false,
 	espInnocent = false,
-	espName     = true,
-	espDistance = true,
-	espHealth   = true,
+	espName     = false,
+	espDistance = false,
+	espHealth   = false,
 	espTracers  = false,
-	espChams    = true,
-	espFill     = true,
+	espChams    = false,
+	espFill     = false,
 	espGunDrop  = false,
 	mobileShoot = false,      -- show the on-screen Shoot Murder button
 	mobileBomb  = false,      -- show the on-screen Bomb Jump button
 	shootSize   = 90,         -- Shoot Murder button size in pixels
 	bombSize    = 90,         -- Bomb Jump button size in pixels
 	lockHome      = false,    -- the open (home) button cannot be moved
-	buttonSee     = true,    -- see-through mobile buttons
+	buttonSee     = false,   -- see-through mobile buttons
 	buttonSeeAmount = 0.3,    -- 0.1 to 0.5
 	lockButtons   = false,    -- the on-screen mobile buttons cannot be moved
 	mobileRage    = false,    -- show the on-screen Rage Shoot button
@@ -22222,7 +22222,7 @@ task.spawn(function()
 	while cfg.alive() do
 		local root = nil
 		-- wallbang also needs the murderer as the target, so it keeps this running
-		if cfg.silentAim or cfg.wallbang then
+		if cfg.silentAim or cfg.wallbang or cfg.mobileShoot then
 			local murderer = getMurderer()
 			local _, r = nil, nil
 			if murderer then _, r = aliveParts(murderer) end
@@ -22233,34 +22233,51 @@ task.spawn(function()
 		local ok, ms = pcall(function()
 			return statsService.Network.ServerStatsItem["Data Ping"]:GetValue()
 		end)
-		if ok and typeof(ms) == "number" then silentPing = ms / 1000 end
+		-- smoothed so one lag spike does not throw the next shot off
+		if ok and typeof(ms) == "number" then
+			silentPing = silentPing == 0 and ms / 1000 or silentPing * 0.7 + ms / 1000 * 0.3
+		end
 		task.wait(0.1)
 	end
 end)
 
--- smooths the target's real movement so strafing does not jerk the aim
-task.spawn(function()
-	local lastRoot, lastPosition, lastTime
-	while cfg.alive() do
-		local root = silentRoot
-		if root and root.Parent then
-			local position, now = root.Position, os.clock()
-			if root == lastRoot then
-				local velocity = (position - lastPosition) / math.max(now - lastTime, 1 / 240)
-				-- teleports and flings would poison the average
-				if velocity.Magnitude > 80 then velocity = Vector3.zero end
-				cfg.trackVelocity = (cfg.trackVelocity or velocity):Lerp(velocity, 0.35)
-			else
-				cfg.trackVelocity = nil
-			end
-			cfg.trackRoot = root
-			lastRoot, lastPosition, lastTime = root, position, now
-		else
-			lastRoot, cfg.trackRoot, cfg.trackVelocity = nil, nil, nil
+-- the target's real movement over the last 0.15s, sampled every frame
+do
+	local WINDOW = 0.15
+	local samples, lastRoot = {}, nil
+	local connection
+	connection = game:GetService("RunService").Heartbeat:Connect(function()
+		if not cfg.alive() then
+			connection:Disconnect()
+			return
 		end
-		task.wait(0.05)
-	end
-end)
+
+		local root = silentRoot
+		if not (root and root.Parent) then
+			lastRoot, cfg.trackRoot, cfg.trackVelocity = nil, nil, nil
+			table.clear(samples)
+			return
+		end
+
+		local position, now = root.Position, os.clock()
+		local previous = samples[#samples]
+		-- a new target or a teleport would poison the average
+		if root ~= lastRoot or (previous and (position - previous.position).Magnitude > 12) then
+			table.clear(samples)
+			lastRoot, cfg.trackVelocity = root, nil
+		end
+		table.insert(samples, { position = position, time = now })
+		while #samples > 2 and now - samples[2].time >= WINDOW do
+			table.remove(samples, 1)
+		end
+
+		local oldest = samples[1]
+		if now - oldest.time >= 0.05 then
+			cfg.trackRoot = root
+			cfg.trackVelocity = (position - oldest.position) / (now - oldest.time)
+		end
+	end)
+end
 
 ---Where the target will be after `t` seconds, without going through walls or floors.
 ---@param root BasePart
@@ -22272,10 +22289,19 @@ function cfg.predict(root, t)
 	local flat = Vector3.new(velocity.X, 0, velocity.Z)
 	-- flings and desync report huge speeds that would throw the aim far away
 	if flat.Magnitude > 40 then flat = flat.Unit * 40 end
-	-- blend in the tracked movement, but never lead a target that has stopped
+	-- the measured movement is what the server sees, never lead a target that has stopped
 	local tracked = cfg.trackRoot == root and cfg.trackVelocity
-	if tracked and flat.Magnitude > 1 then
-		flat = flat:Lerp(Vector3.new(tracked.X, 0, tracked.Z), 0.5)
+	if tracked then
+		local real = Vector3.new(tracked.X, 0, tracked.Z)
+		if real.Magnitude < 1 then
+			flat = Vector3.zero
+		elseif flat:Dot(real) < 0 then
+			-- just changed direction: lead less until both agree
+			flat = flat:Lerp(real, 0.5) * 0.6
+		else
+			flat = flat:Lerp(real, 0.7)
+		end
+		if flat.Magnitude > 40 then flat = flat.Unit * 40 end
 	end
 	t *= cfg.predictionStrength / 100
 
@@ -22309,7 +22335,7 @@ function cfg.predict(root, t)
 	return aim
 end
 
----Best point to shoot: the first body part still visible where the target will be.
+---Best point to shoot: the first visible body part, with full, half, then no lead.
 ---@param origin Vector3
 ---@param root BasePart
 ---@return Vector3
@@ -22321,11 +22347,15 @@ function cfg.aimPoint(origin, root)
 		if player.Character then table.insert(ignore, player.Character) end
 	end
 
-	for _, name in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head", "LowerTorso", "LeftUpperArm", "RightUpperArm", "LeftLowerLeg", "RightLowerLeg" }) do
-		local part = root.Parent:FindFirstChild(name)
-		if part and cfg.clearLine(origin, part.Position + lead, ignore) then
-			return part.Position + lead
+	-- a smaller lead still hits when the full one is behind cover
+	for _, scale in ipairs({ 1, 0.5, 0 }) do
+		for _, name in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head", "LowerTorso", "LeftUpperArm", "RightUpperArm", "LeftLowerLeg", "RightLowerLeg" }) do
+			local part = root.Parent:FindFirstChild(name)
+			if part and cfg.clearLine(origin, part.Position + lead * scale, ignore) then
+				return part.Position + lead * scale
+			end
 		end
+		if lead.Magnitude < 0.1 then break end
 	end
 	return pos
 end
@@ -22349,6 +22379,30 @@ local function redirectThrow(args)
 	args[2] = typeof(args[2]) == "Vector3" and pos or CFrame.new(pos)
 end
 
+---Whether this FireServer call is a gun shot that should be redirected.
+---@return boolean
+local function isGunShot(self, ...)
+	if not ((cfg.silentAim or cfg.wallbang) and silentRoot and typeof(self) == "Instance") then return false end
+	if self.Name ~= "Shoot" or not cfg.alive() then return false end
+	local parent = self.Parent
+	return parent ~= nil and parent.ClassName == "Tool" and typeof((...)) == "CFrame"
+end
+
+---Point a gun shot at the murderer. Arguments are (origin, target).
+---@param args table
+local function redirectShot(self, args)
+	local pos
+	if not cfg.wallbang then
+		pos = cfg.aimPoint(args[1].Position, silentRoot)
+	else
+		pos = cfg.prediction and cfg.predict(silentRoot, silentPing + 0.03) or silentRoot.Position
+		args[1] = wallbangOrigin(pos, silentRoot.AssemblyLinearVelocity, silentRoot.Parent)
+	end
+	args[2] = CFrame.new(pos)
+	local shotName = silentRoot.Parent and silentRoot.Parent.Name
+	if shotName then task.spawn(cfg.shotFired, shotName) end
+end
+
 -- catches remotes fired as remote.FireServer(remote, ...), which __namecall never sees
 local oldFireServer
 oldFireServer = hookfunction(Instance.new("RemoteEvent").FireServer, newcclosure(function(self, ...)
@@ -22360,6 +22414,11 @@ oldFireServer = hookfunction(Instance.new("RemoteEvent").FireServer, newcclosure
 			redirectThrow(args)
 			return oldFireServer(self, table.unpack(args, 1, args.n))
 		end
+	end
+	if not checkcaller() and isGunShot(self, ...) then
+		local args = table.pack(...)
+		redirectShot(self, args)
+		return oldFireServer(self, table.unpack(args, 1, args.n))
 	end
 	return oldFireServer(self, ...)
 end))
@@ -22380,26 +22439,11 @@ oldSilentNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self
 		end
 		setnamecallmethod("FireServer")
 	end
-	if (cfg.silentAim or cfg.wallbang) and silentRoot and not checkcaller() and getnamecallmethod() == "FireServer"
-		and typeof(self) == "Instance" and self.Name == "Shoot" and cfg.alive() then
-		local parent = self.Parent
-		if parent and parent.ClassName == "Tool" and typeof((...)) == "CFrame" then
-			local args = { ... }
-			local pos
-			if not cfg.wallbang then
-				pos = cfg.aimPoint(args[1].Position, silentRoot)
-			else
-				pos = cfg.prediction and cfg.predict(silentRoot, silentPing + 0.03) or silentRoot.Position
-			end
-			args[2] = CFrame.new(pos)
-			if cfg.wallbang then
-				args[1] = wallbangOrigin(pos, silentRoot.AssemblyLinearVelocity, silentRoot.Parent)
-			end
-			local shotName = silentRoot.Parent and silentRoot.Parent.Name
-			if shotName then task.spawn(cfg.shotFired, shotName) end
-			setnamecallmethod("FireServer")
-			return oldSilentNamecall(self, unpack(args))
-		end
+	if not checkcaller() and getnamecallmethod() == "FireServer" and isGunShot(self, ...) then
+		local args = table.pack(...)
+		redirectShot(self, args)
+		setnamecallmethod("FireServer")
+		return oldSilentNamecall(self, table.unpack(args, 1, args.n))
 	end
 	return oldSilentNamecall(self, ...)
 end))
