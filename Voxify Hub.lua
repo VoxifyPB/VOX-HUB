@@ -98,6 +98,8 @@ local cfg = {
 	buttonSee     = false,   -- see-through mobile buttons
 	buttonSeeAmount = 0.3,    -- 0.1 to 0.5
 	lockButtons   = false,    -- the on-screen mobile buttons cannot be moved
+	mobileAimlock = false,    -- show the on-screen Aimlock button
+	aimlockSize   = 90,       -- Aimlock button size in pixels
 	mobileRage    = false,    -- show the on-screen Rage Shoot button
 	mobileKillAll = false,    -- show the on-screen Kill All button
 	rageSize      = 90,       -- Rage Shoot button size in pixels
@@ -125,7 +127,7 @@ local SAVE_FILE   = "NormalAutofarm_" .. tostring(LocalPlayer.UserId) .. ".json"
 local SAVED_KEYS  = { "autoFarm", "antiAFK", "autoLoad", "farmSpeed", "mode", "resetOnFull", "autoGrabGun", "fling", "avoidMurder", "murderDistance", "avoidContested", "autoVote", "periodicPause", "lastTab", "theme", "buttonShape", "serverHop", "hopMinPlayers", "killAll", "shootMurderer", "sayFull",
 	"teamCheck", "silentAim", "wallbang", "prediction", "predictionStrength", "espMurderer", "espSheriff", "espInnocent", "espName",
 	"espDistance", "espHealth", "espTracers", "espChams", "espFill", "espGunDrop",
-	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "invisibleButtons", "invisibleHome", "silentShots", "lockHome", "lockButtons",
+	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "mobileAimlock", "aimlockSize", "invisibleButtons", "invisibleHome", "silentShots", "lockHome", "lockButtons",
 	"projWeeks", "projDays", "projHours", "rateTokens", "rateSeconds", "seeThrough", "seeAmount", "buttonSee", "buttonSeeAmount",
 	"knifeAura", "auraRadius", "knifeSilent", "dontStab", "speedGlitch", "glitchSpeed", "walkSpeed", "jumpPower", "watermark" }
 
@@ -169,7 +171,7 @@ local function loadSettings()
 		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent", "dontStab",
 		"speedGlitch", "walkSpeed", "jumpPower", "espMurderer", "espSheriff", "espInnocent", "espTracers", "espGunDrop",
 		"mobileShoot", "mobileBomb", "mobileRage", "mobileKillAll", "mobileFlingMurd", "mobileFlingSheriff", "mobileTpGame",
-		"mobileTpLobby", "watermark", "invisibleButtons", "invisibleHome", "silentShots" }) do
+		"mobileTpLobby", "mobileAimlock", "watermark", "invisibleButtons", "invisibleHome", "silentShots" }) do
 		startsOff[key] = true
 	end
 	for _, key in ipairs(SAVED_KEYS) do
@@ -193,6 +195,7 @@ local function loadSettings()
 	cfg.flingMurdSize = math.clamp(cfg.flingMurdSize, 60, 200)
 	cfg.flingSheriffSize = math.clamp(cfg.flingSheriffSize, 60, 200)
 	cfg.tpGameSize = math.clamp(cfg.tpGameSize, 60, 200)
+	cfg.aimlockSize = math.clamp(cfg.aimlockSize, 60, 200)
 	cfg.tpLobbySize = math.clamp(cfg.tpLobbySize, 60, 200)
 	cfg.projWeeks = math.clamp(math.floor(cfg.projWeeks), 0, 52)
 	cfg.projDays = math.clamp(math.floor(cfg.projDays), 0, 30)
@@ -2425,6 +2428,16 @@ actionButton("Save Locations", function()
 end)
 
 sectionLabel("Silent Aim")
+toggle("Aimlock", "button that locks your camera on the murderer", cfg.mobileAimlock, function(s)
+	cfg.mobileAimlock = s
+	if applyMobileButtons then applyMobileButtons() end
+	saveSettings()
+end)
+slider("Aimlock Size", 60, 200, cfg.aimlockSize, "px", function(v)
+	cfg.aimlockSize = v
+	if applyMobileButtons then applyMobileButtons() end
+	saveSettings()
+end)
 toggle("Silent Aim", "shows the Shoot Murder button", cfg.mobileShoot, function(s)
 	cfg.mobileShoot = s
 	if applyMobileButtons then applyMobileButtons() end
@@ -22879,8 +22892,94 @@ do
 	end)
 	decorate(tpLobbyBtn, "🏠", "TP to Lobby")
 
+	-- Aimlock: spinning crossbars, holds the camera on the murderer until he dies
+	local aimBtn = makeMobileButton("Aimlock", Color3.fromRGB(14, 10, 12), UDim2.new(0.85, 0, 0.35, 0), function()
+		cfg.toggleAimlock()
+	end)
+	local aimStroke = aimBtn:FindFirstChildOfClass("UIStroke")
+	aimStroke.Color = Color3.fromRGB(190, 45, 55)
+
+	local cross = Instance.new("Frame")
+	cross.AnchorPoint = Vector2.new(0.5, 0.5)
+	cross.Position = UDim2.new(0.5, 0, 0.34, 0)
+	cross.Size = UDim2.new(0.52, 0, 0.52, 0)
+	cross.BackgroundTransparency = 1
+	cross.ZIndex = 9
+	cross.Parent = aimBtn
+	for index = 0, 3 do
+		local angle = math.rad(index * 90)
+		local bar = Instance.new("Frame")
+		bar.AnchorPoint = Vector2.new(0.5, 0.5)
+		bar.Position = UDim2.new(0.5 + math.cos(angle) * 0.32, 0, 0.5 + math.sin(angle) * 0.32, 0)
+		bar.Size = UDim2.new(0.34, 0, 0.09, 0)
+		bar.Rotation = index * 90
+		bar.BackgroundColor3 = Color3.new(1, 1, 1)
+		bar.BorderSizePixel = 0
+		bar.ZIndex = 9
+		bar.Parent = cross
+	end
+
+	local aimLabel = Instance.new("TextLabel")
+	aimLabel.AnchorPoint = Vector2.new(0.5, 1)
+	aimLabel.Position = UDim2.new(0.5, 0, 0.95, 0)
+	aimLabel.Size = UDim2.new(0.9, 0, 0.34, 0)
+	aimLabel.BackgroundTransparency = 1
+	aimLabel.Text = "AIMLOCK:\nOFF"
+	aimLabel.TextColor3 = Color3.new(1, 1, 1)
+	aimLabel.Font = Enum.Font.GothamBlack
+	aimLabel.TextScaled = true
+	aimLabel.ZIndex = 9
+	aimLabel.Parent = aimBtn
+
+	local runService = game:GetService("RunService")
+	local lockTarget = nil
+
+	local function stopAimlock()
+		if not lockTarget then return end
+		lockTarget = nil
+		runService:UnbindFromRenderStep("VoxAimlock")
+		aimLabel.Text = "AIMLOCK:\nOFF"
+	end
+
+	cfg.toggleAimlock = function()
+		if lockTarget then return stopAimlock() end
+
+		local murderer = getMurderer()
+		if not (murderer and aliveParts(murderer)) then
+			cfg.notify("No murderer to lock on", C.accent, "⚠", "Aimlock")
+			return
+		end
+		lockTarget = murderer
+		aimLabel.Text = "AIMLOCK:\nON"
+
+		-- runs after the camera scripts, so swiping or moving the mouse cannot pull away
+		runService:BindToRenderStep("VoxAimlock", Enum.RenderPriority.Camera.Value + 1, function()
+			local _, targetRoot = aliveParts(lockTarget)
+			if not (cfg.alive() and targetRoot and getMurderer() == lockTarget and aliveParts(LocalPlayer)) then
+				stopAimlock()
+				return
+			end
+			local camera = workspace.CurrentCamera
+			camera.CFrame = CFrame.lookAt(camera.CFrame.Position, targetRoot.Position)
+		end)
+	end
+
+	local spin
+	spin = runService.RenderStepped:Connect(function(delta)
+		if not cfg.alive() then
+			spin:Disconnect()
+			stopAimlock()
+			return
+		end
+		if aimBtn.Visible then cross.Rotation = (cross.Rotation + delta * 120) % 360 end
+	end)
+
 	applyMobileButtons = function()
 		baseApply()
+		aimBtn.Visible = cfg.mobileAimlock
+		aimBtn.Size = UDim2.new(0, cfg.aimlockSize, 0, cfg.aimlockSize)
+		if not cfg.mobileAimlock then stopAimlock() end
+		if cfg.applyInvisibleButtons then cfg.applyInvisibleButtons() end
 		tpGameBtn.Visible = cfg.mobileTpGame
 		tpGameBtn.Size = UDim2.new(0, cfg.tpGameSize, 0, cfg.tpGameSize)
 		tpLobbyBtn.Visible = cfg.mobileTpLobby
