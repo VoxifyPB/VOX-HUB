@@ -870,7 +870,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(0, 220, 0, 18)
 title.Position = UDim2.new(0, 48, 0, 9)
 title.BackgroundTransparency = 1
-title.Text = "Vox Hub v1"
+title.Text = "Vox Hub"
 title.TextColor3 = C.ink
 title.TextSize = 15
 title.Font = Enum.Font.GothamBlack
@@ -21226,7 +21226,7 @@ do
 	mark.TextColor3 = C.ink
 	mark.TextSize = 13
 	mark.Font = Enum.Font.GothamBold
-	mark.Text = "Vox Hub v1 | Premium"
+	mark.Text = "Vox Hub | Premium"
 	mark.Visible = cfg.watermark
 	mark.ZIndex = 40
 	mark.Parent = gui
@@ -21517,7 +21517,7 @@ do
 		local ok, ping = pcall(function()
 			return statsService.Network.ServerStatsItem["Data Ping"]:GetValue()
 		end)
-		mark.Text = "Vox Hub v1 | Premium | FPS: " .. fps .. " | Ping: " .. (ok and math.floor(ping + 0.5) or "?") .. " ms"
+		mark.Text = "Vox Hub | Premium | FPS: " .. fps .. " | Ping: " .. (ok and math.floor(ping + 0.5) or "?") .. " ms"
 	end)
 end
 
