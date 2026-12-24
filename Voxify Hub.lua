@@ -91,6 +91,9 @@ local cfg = {
 	mobileBomb  = false,      -- show the on-screen Bomb Jump button
 	shootSize   = 90,         -- Shoot Murder button size in pixels
 	bombSize    = 90,         -- Bomb Jump button size in pixels
+	invisibleButtons = false, -- mobile buttons are hidden but still tappable
+	invisibleHome    = false, -- the open (home) button is hidden but still tappable
+	silentShots      = false, -- unequip the gun right after the Shoot Murder button fires
 	lockHome      = false,    -- the open (home) button cannot be moved
 	buttonSee     = false,   -- see-through mobile buttons
 	buttonSeeAmount = 0.3,    -- 0.1 to 0.5
@@ -122,7 +125,7 @@ local SAVE_FILE   = "NormalAutofarm_" .. tostring(LocalPlayer.UserId) .. ".json"
 local SAVED_KEYS  = { "autoFarm", "antiAFK", "autoLoad", "farmSpeed", "mode", "resetOnFull", "autoGrabGun", "fling", "avoidMurder", "murderDistance", "avoidContested", "autoVote", "periodicPause", "lastTab", "theme", "buttonShape", "serverHop", "hopMinPlayers", "killAll", "shootMurderer", "sayFull",
 	"teamCheck", "silentAim", "wallbang", "prediction", "predictionStrength", "espMurderer", "espSheriff", "espInnocent", "espName",
 	"espDistance", "espHealth", "espTracers", "espChams", "espFill", "espGunDrop",
-	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "lockHome", "lockButtons",
+	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "invisibleButtons", "invisibleHome", "silentShots", "lockHome", "lockButtons",
 	"projWeeks", "projDays", "projHours", "rateTokens", "rateSeconds", "seeThrough", "seeAmount", "buttonSee", "buttonSeeAmount",
 	"knifeAura", "auraRadius", "knifeSilent", "dontStab", "speedGlitch", "glitchSpeed", "walkSpeed", "jumpPower", "watermark" }
 
@@ -166,7 +169,7 @@ local function loadSettings()
 		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent", "dontStab",
 		"speedGlitch", "walkSpeed", "jumpPower", "espMurderer", "espSheriff", "espInnocent", "espTracers", "espGunDrop",
 		"mobileShoot", "mobileBomb", "mobileRage", "mobileKillAll", "mobileFlingMurd", "mobileFlingSheriff", "mobileTpGame",
-		"mobileTpLobby", "watermark" }) do
+		"mobileTpLobby", "watermark", "invisibleButtons", "invisibleHome", "silentShots" }) do
 		startsOff[key] = true
 	end
 	for _, key in ipairs(SAVED_KEYS) do
@@ -2221,6 +2224,11 @@ toggle("Silent Aim", "your gun shots hit the murderer", cfg.silentAim, function(
 	saveSettings()
 end)
 
+toggle("Silent Shots", "Shoot button puts the gun away after firing", cfg.silentShots, function(s)
+	cfg.silentShots = s
+	saveSettings()
+end)
+
 toggle("Wallbang", "shots go through walls and always hit", cfg.wallbang, function(s)
 	cfg.wallbang = s
 	saveSettings()
@@ -2324,6 +2332,71 @@ toggle("Lock Home Button", "the button that opens the menu stays where it is", c
 end)
 toggle("Lock All Buttons", "the mobile buttons stay where they are", cfg.lockButtons, function(s)
 	cfg.lockButtons = s
+	saveSettings()
+end)
+
+-- hides a button's looks but keeps it in place and tappable
+do
+	local PROPS = {
+		Frame = { "BackgroundTransparency" },
+		TextButton = { "BackgroundTransparency", "TextTransparency", "TextStrokeTransparency" },
+		TextLabel = { "BackgroundTransparency", "TextTransparency", "TextStrokeTransparency" },
+		ImageLabel = { "BackgroundTransparency", "ImageTransparency" },
+		UIStroke = { "Transparency" },
+	}
+	local hidden = setmetatable({}, { __mode = "k" })
+	local originals = setmetatable({}, { __mode = "k" })
+
+	local function paint(button, item)
+		local props = PROPS[item.ClassName]
+		if not props then return end
+
+		local saved = originals[item]
+		if not saved then
+			saved = {}
+			originals[item] = saved
+			for _, prop in ipairs(props) do
+				saved[prop] = item[prop]
+				-- other code may restyle the button while it is hidden
+				item:GetPropertyChangedSignal(prop):Connect(function()
+					if hidden[button] and item[prop] ~= 1 then
+						saved[prop] = item[prop]
+						item[prop] = 1
+					end
+				end)
+			end
+		end
+
+		for _, prop in ipairs(props) do
+			if hidden[button] then
+				if item[prop] ~= 1 then saved[prop] = item[prop] end
+				item[prop] = 1
+			else
+				item[prop] = saved[prop]
+			end
+		end
+	end
+
+	cfg.setInvisible = function(button, state)
+		if not button or (not state and not hidden[button]) then return end
+		hidden[button] = state or nil
+		paint(button, button)
+		for _, item in ipairs(button:GetDescendants()) do
+			paint(button, item)
+		end
+	end
+end
+
+cfg.applyInvisibleButtons = function()
+	for _, btn in pairs(cfg.posButtons or {}) do
+		if btn:GetAttribute("MobileButton") then
+			cfg.setInvisible(btn, cfg.invisibleButtons)
+		end
+	end
+end
+toggle("Invisible Buttons", "hidden, but still work where they are", cfg.invisibleButtons, function(s)
+	cfg.invisibleButtons = s
+	cfg.applyInvisibleButtons()
 	saveSettings()
 end)
 
@@ -21011,6 +21084,13 @@ do
 	padding.PaddingRight = UDim.new(0, 12)
 	padding.Parent = mark
 
+	sectionLabel("Home Button")
+	toggle("Invisible Home Button", "hidden, but still opens the menu", cfg.invisibleHome, function(s)
+		cfg.invisibleHome = s
+		cfg.setInvisible(cfg.posButtons and cfg.posButtons["OpenButton"], s)
+		saveSettings()
+	end)
+
 	sectionLabel("Display")
 	toggle("Watermark", "shows version, FPS and ping", cfg.watermark, function(s)
 		cfg.watermark = s
@@ -22506,6 +22586,12 @@ mobileShootAction = function()
 			local pos = cfg.aimPoint(origin.Position, mRoot)
 			shoot:FireServer(origin, CFrame.new(pos))
 			cfg.shotFired(murderer.Name)
+		end
+
+		if cfg.silentShots then
+			task.wait(0.05) -- let the shot leave before the gun is put away
+			local hum = myChar:FindFirstChildOfClass("Humanoid")
+			if hum then hum:UnequipTools() end
 		end
 	end)
 	task.wait(0.4)
