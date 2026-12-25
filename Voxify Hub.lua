@@ -72,6 +72,7 @@ local cfg = {
 	knifeAura  = false,       -- (murderer) stab everyone inside the radius
 	auraRadius = 20,
 	knifeSilent = false,      -- knife throws aim at the visible player nearest your aim
+	knifeSheriff = false,     -- knife silent aim: the sheriff / hero comes first
 	dontStab   = false,       -- knife aura only hits when you stab yourself
 	speedGlitch = false,
 	watermark  = false,       -- on-screen version, fps and ping
@@ -130,7 +131,7 @@ local SAVED_KEYS  = { "notifyOff", "autoFarm", "antiAFK", "autoLoad", "farmSpeed
 	"espDistance", "espHealth", "espTracers", "espChams", "espFill", "espGunDrop",
 	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "mobileAimlock", "aimlockSize", "invisibleButtons", "invisibleHome", "silentShots", "lockHome", "lockButtons",
 	"projWeeks", "projDays", "projHours", "rateTokens", "rateSeconds", "seeThrough", "seeAmount", "buttonSee", "buttonSeeAmount",
-	"knifeAura", "auraRadius", "knifeSilent", "dontStab", "speedGlitch", "glitchSpeed", "walkSpeed", "jumpPower", "watermark" }
+	"knifeAura", "auraRadius", "knifeSilent", "knifeSheriff", "dontStab", "speedGlitch", "glitchSpeed", "walkSpeed", "jumpPower", "watermark" }
 
 -- Only the newest execution may write the save file. An older copy that is still running
 -- would otherwise overwrite your settings with its stale values.
@@ -169,7 +170,7 @@ local function loadSettings()
 	-- features always start off, only the player's own autoload config turns them back on
 	local startsOff = {}
 	for _, key in ipairs({ "autoFarm", "killAll", "shootMurderer", "sayFull", "serverHop", "resetOnFull",
-		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent", "dontStab",
+		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent", "knifeSheriff", "dontStab",
 		"speedGlitch", "walkSpeed", "jumpPower", "espMurderer", "espSheriff", "espInnocent", "espTracers", "espGunDrop",
 		"mobileShoot", "mobileBomb", "mobileRage", "mobileKillAll", "mobileFlingMurd", "mobileFlingSheriff", "mobileTpGame",
 		"mobileTpLobby", "mobileAimlock", "watermark", "invisibleButtons", "invisibleHome", "silentShots" }) do
@@ -2269,10 +2270,20 @@ slider("Aura Radius", 5, 200, cfg.auraRadius, "", function(v)
 	saveSettings()
 end)
 
-toggle("Knife Silent Aim", "throws go to the visible player you aim at", cfg.knifeSilent, function(s)
-	cfg.knifeSilent = s
-	saveSettings()
-end)
+do
+	local sheriffCard
+	toggle("Knife Silent Aim", "throws go to the visible player you aim at", cfg.knifeSilent, function(s)
+		cfg.knifeSilent = s
+		sheriffCard.Visible = s
+		saveSettings()
+	end)
+
+	sheriffCard = toggle("Target Sheriff First", "a visible sheriff comes first", cfg.knifeSheriff, function(s)
+		cfg.knifeSheriff = s
+		saveSettings()
+	end)
+	sheriffCard.Visible = cfg.knifeSilent
+end
 
 sectionLabel("Actions")
 actionButton("Wallbang Murderer Now", function()
@@ -22398,6 +22409,12 @@ do
 					local _, root = aliveParts(player)
 					if not root then continue end
 					local dist = (root.Position - hrp.Position).Magnitude
+					-- a visible sheriff overrides aim
+					local role = cfg.knifeSheriff and getRole(player)
+					if (role == "Sheriff" or role == "Hero") and select(2, cfg.visibleOffset(hrp.Position, root)) then
+						best, bestDist = root, dist
+						break
+					end
 					local direction = (root.Position - camera.CFrame.Position).Unit
 					-- aim angle matters most, distance only breaks near ties
 					local score = math.acos(math.clamp(aim:Dot(direction), -1, 1)) * 500 + dist
@@ -22411,7 +22428,7 @@ do
 			end
 			cfg.knifeRoot = best
 			cfg.knifeLead = best and bestDist / KNIFE_SPEED or 0
-			task.wait(0.1)
+			task.wait(0.05)
 		end
 	end)
 
@@ -22494,7 +22511,7 @@ do
 			return
 		end
 
-		local root = silentRoot
+		local root = cfg.knifeSilent and cfg.knifeRoot or silentRoot
 		if not (root and root.Parent) then
 			lastRoot, cfg.trackRoot, cfg.trackVelocity = nil, nil, nil
 			table.clear(samples)
