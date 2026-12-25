@@ -34,6 +34,7 @@ if game.GameId ~= 66654135 and game.PlaceId ~= 142823291 and game.PlaceId ~= 113
 end
 
 local cfg = {
+	notifyOff  = false,       -- settings: mute every notification
 	autoFarm   = false,
 	antiAFK    = false,
 	autoLoad   = false,       -- re-run the loadstring at the top after every teleport / rejoin
@@ -124,7 +125,7 @@ local cfg = {
 -- Data save: settings persist per account in the executor workspace
 local HttpService = game:GetService("HttpService")
 local SAVE_FILE   = "NormalAutofarm_" .. tostring(LocalPlayer.UserId) .. ".json"
-local SAVED_KEYS  = { "autoFarm", "antiAFK", "autoLoad", "farmSpeed", "mode", "resetOnFull", "autoGrabGun", "fling", "avoidMurder", "murderDistance", "avoidContested", "autoVote", "periodicPause", "lastTab", "theme", "buttonShape", "serverHop", "hopMinPlayers", "killAll", "shootMurderer", "sayFull",
+local SAVED_KEYS  = { "notifyOff", "autoFarm", "antiAFK", "autoLoad", "farmSpeed", "mode", "resetOnFull", "autoGrabGun", "fling", "avoidMurder", "murderDistance", "avoidContested", "autoVote", "periodicPause", "lastTab", "theme", "buttonShape", "serverHop", "hopMinPlayers", "killAll", "shootMurderer", "sayFull",
 	"teamCheck", "silentAim", "wallbang", "prediction", "predictionStrength", "espMurderer", "espSheriff", "espInnocent", "espName",
 	"espDistance", "espHealth", "espTracers", "espChams", "espFill", "espGunDrop",
 	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "mobileAimlock", "aimlockSize", "invisibleButtons", "invisibleHome", "silentShots", "lockHome", "lockButtons",
@@ -542,6 +543,7 @@ end
 do
 	local holder = Instance.new("Frame")
 	holder.Name = "Notifications"
+	holder.Visible = not cfg.notifyOff
 	holder.AnchorPoint = Vector2.new(1, 0)
 	holder.Position = UDim2.new(1, -12, 0, 34)
 	holder.Size = UDim2.new(0, 262, 0, 400)
@@ -559,7 +561,7 @@ do
 	local order = 0
 
 	cfg.notify = function(text, color, icon, title, highlight, duration)
-		if not cfg.alive() then return end
+		if cfg.notifyOff or not cfg.alive() then return end
 		local DURATION = duration or DURATION
 		order += 1
 		color = color or C.accent
@@ -21248,6 +21250,13 @@ do
 	toggle("Watermark", "shows version, FPS and ping", cfg.watermark, function(s)
 		cfg.watermark = s
 		mark.Visible = s
+		saveSettings()
+	end)
+
+	toggle("Disable Notifications", "hides all notifications and sounds", cfg.notifyOff, function(s)
+		cfg.notifyOff = s
+		local holder = gui:FindFirstChild("Notifications")
+		if holder then holder.Visible = not s end
 		saveSettings()
 	end)
 
