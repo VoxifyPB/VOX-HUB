@@ -74,6 +74,7 @@ local cfg = {
 	knifeSilent = false,      -- knife throws aim at the visible player nearest your aim
 	knifeSheriff = false,     -- knife silent aim: the sheriff / hero comes first
 	dontStab   = false,       -- knife aura only hits when you stab yourself
+	fastThrows = false,       -- shorter knife charge and throw cooldown
 	speedGlitch = false,
 	watermark  = false,       -- on-screen version, fps and ping
 	glitchSpeed = 35,         -- speed while jumping
@@ -131,7 +132,7 @@ local SAVED_KEYS  = { "notifyOff", "autoFarm", "antiAFK", "autoLoad", "farmSpeed
 	"espDistance", "espHealth", "espTracers", "espChams", "espFill", "espGunDrop",
 	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "mobileAimlock", "aimlockSize", "invisibleButtons", "invisibleHome", "silentShots", "lockHome", "lockButtons",
 	"projWeeks", "projDays", "projHours", "rateTokens", "rateSeconds", "seeThrough", "seeAmount", "buttonSee", "buttonSeeAmount",
-	"knifeAura", "auraRadius", "knifeSilent", "knifeSheriff", "dontStab", "speedGlitch", "glitchSpeed", "walkSpeed", "jumpPower", "watermark" }
+	"knifeAura", "auraRadius", "knifeSilent", "knifeSheriff", "dontStab", "fastThrows", "speedGlitch", "glitchSpeed", "walkSpeed", "jumpPower", "watermark" }
 
 -- Only the newest execution may write the save file. An older copy that is still running
 -- would otherwise overwrite your settings with its stale values.
@@ -170,7 +171,7 @@ local function loadSettings()
 	-- features always start off, only the player's own autoload config turns them back on
 	local startsOff = {}
 	for _, key in ipairs({ "autoFarm", "killAll", "shootMurderer", "sayFull", "serverHop", "resetOnFull",
-		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent", "knifeSheriff", "dontStab",
+		"autoGrabGun", "fling", "avoidMurder", "autoVote", "tpLobbyOnFull", "silentAim", "wallbang", "knifeAura", "knifeSilent", "knifeSheriff", "dontStab", "fastThrows",
 		"speedGlitch", "walkSpeed", "jumpPower", "espMurderer", "espSheriff", "espInnocent", "espTracers", "espGunDrop",
 		"mobileShoot", "mobileBomb", "mobileRage", "mobileKillAll", "mobileFlingMurd", "mobileFlingSheriff", "mobileTpGame",
 		"mobileTpLobby", "mobileAimlock", "watermark", "invisibleButtons", "invisibleHome", "silentShots" }) do
@@ -2284,6 +2285,11 @@ do
 	end)
 	sheriffCard.Visible = cfg.knifeSilent
 end
+
+toggle("Fast Throws", "slightly quicker knife throws", cfg.fastThrows, function(s)
+	cfg.fastThrows = s
+	saveSettings()
+end)
 
 sectionLabel("Actions")
 actionButton("Wallbang Murderer Now", function()
@@ -22429,6 +22435,56 @@ do
 			cfg.knifeRoot = best
 			cfg.knifeLead = best and bestDist / KNIFE_SPEED or 0
 			task.wait(0.05)
+		end
+	end)
+
+	-- the knife script keeps its charge time and cooldown as upvalues
+	local CHARGE_SCALE, COOLDOWN_SCALE = 0.7, 1.5
+
+	local function findThrowFunction(client)
+		for _, fn in ipairs(getgc()) do
+			if type(fn) ~= "function" or not islclosure(fn) then continue end
+			if debug.info(fn, "n") ~= "startThrowKnife" then continue end
+			if rawget(getfenv(fn), "script") == client or tostring(debug.info(fn, "s")):find(client:GetFullName(), 1, true) then
+				return fn
+			end
+		end
+	end
+
+	local function setThrowTiming(fn, speed, fast)
+		for index, value in pairs(debug.getupvalues(fn)) do
+			if value == speed or value == speed * CHARGE_SCALE then
+				debug.setupvalue(fn, index, fast and speed * CHARGE_SCALE or speed)
+			elseif value == speed * 2 or value == speed * COOLDOWN_SCALE then
+				debug.setupvalue(fn, index, fast and speed * COOLDOWN_SCALE or speed * 2)
+			end
+		end
+	end
+
+	task.spawn(function()
+		if not (getgc and debug.getupvalues and debug.setupvalue) then return end
+		local knife, throwFunction, applied = nil, nil, false
+		while cfg.alive() do
+			task.wait(0.5)
+			local current = cfg.fastThrows and findTool(LocalPlayer, "Knife") or knife
+			if current ~= knife then
+				knife, throwFunction, applied = current, nil, false
+			end
+			if not (knife and knife.Parent) or applied == cfg.fastThrows then continue end
+			local client = knife:FindFirstChild("KnifeClient")
+			local speed = knife:GetAttribute("ThrowSpeed")
+			if not (client and speed) then continue end
+			pcall(function()
+				throwFunction = throwFunction or findThrowFunction(client)
+				if throwFunction then
+					setThrowTiming(throwFunction, speed, cfg.fastThrows)
+					applied = cfg.fastThrows
+				end
+			end)
+		end
+		-- a newer copy of the hub took over, leave the knife as it was
+		if applied and throwFunction and knife and knife.Parent then
+			pcall(setThrowTiming, throwFunction, knife:GetAttribute("ThrowSpeed"), false)
 		end
 	end)
 
