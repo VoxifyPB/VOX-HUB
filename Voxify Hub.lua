@@ -2279,14 +2279,14 @@ do
 		saveSettings()
 	end)
 
-	sheriffCard = toggle("Target Sheriff First", "a visible sheriff comes first", cfg.knifeSheriff, function(s)
+	sheriffCard = toggle("Target Sheriff First", "only targets whoever has the gun", cfg.knifeSheriff, function(s)
 		cfg.knifeSheriff = s
 		saveSettings()
 	end)
 	sheriffCard.Visible = cfg.knifeSilent
 end
 
-toggle("Fast Throws", "quicker knife throws", cfg.fastThrows, function(s)
+toggle("Fast Throws", "slightly quicker knife throws", cfg.fastThrows, function(s)
 	cfg.fastThrows = s
 	saveSettings()
 end)
@@ -22415,9 +22415,9 @@ do
 					local _, root = aliveParts(player)
 					if not root then continue end
 					local dist = (root.Position - hrp.Position).Magnitude
-					-- a visible sheriff overrides aim
+					-- whoever holds the gun is the only target while alive, even behind cover
 					local role = cfg.knifeSheriff and getRole(player)
-					if (role == "Sheriff" or role == "Hero") and select(2, cfg.visibleOffset(hrp.Position, root)) then
+					if (role == "Sheriff" or role == "Hero") then
 						best, bestDist = root, dist
 						break
 					end
@@ -22439,7 +22439,7 @@ do
 	end)
 
 	-- the knife script keeps its charge time and cooldown as upvalues
-	local CHARGE_SCALE, COOLDOWN_SCALE = 0.7, 1.5
+	local CHARGE_SCALE, COOLDOWN_SCALE = 0.8, 1.7
 
 	local function findThrowFunction(client)
 		for _, fn in ipairs(getgc()) do
@@ -22663,7 +22663,7 @@ function cfg.aimPoint(origin, root)
 	end
 
 	-- a smaller lead still hits when the full one is behind cover
-	for _, scale in ipairs({ 1, 0.75, 0.5, 0.25, 0 }) do
+	for _, scale in ipairs({ 1, 0.5, 0 }) do
 		for _, name in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head", "LowerTorso", "LeftUpperArm", "RightUpperArm", "LeftLowerLeg", "RightLowerLeg" }) do
 			local part = root.Parent:FindFirstChild(name)
 			if part and cfg.clearLine(origin, part.Position + lead * scale, ignore) then
@@ -22702,30 +22702,10 @@ function cfg.silentUnequip(shoot)
 	local char = LocalPlayer.Character
 	if not (gun and gun.ClassName == "Tool" and char and gun.Parent == char) then return end
 
+	-- deferred so the shot is sent first, then the unequip
 	task.defer(function()
-		local function putAway()
-			local hum = gun.Parent == char and char:FindFirstChildOfClass("Humanoid")
-			if hum then hum:UnequipTools() end
-		end
-
-		local services = game:GetService("ReplicatedStorage"):FindFirstChild("ClientServices")
-		local weaponService = services and services:FindFirstChild("WeaponService")
-		local gunFired = weaponService and weaponService:FindFirstChild("GunFired")
-		if not gunFired then
-			task.delay(0.25, putAway)
-			return
-		end
-
-		-- MMV: wait until the server confirms our shot, putting the gun away sooner can cancel it
-		local connection
-		connection = gunFired.OnClientEvent:Connect(function(handle)
-			if typeof(handle) ~= "Instance" or not handle:IsDescendantOf(gun) then return end
-			connection:Disconnect()
-			putAway()
-		end)
-		task.delay(1.5, function()
-			connection:Disconnect()
-		end)
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then hum:UnequipTools() end
 	end)
 end
 
@@ -22770,9 +22750,8 @@ oldFireServer = hookfunction(Instance.new("RemoteEvent").FireServer, newcclosure
 	end
 	if not checkcaller() and isGunShot(self, ...) then
 		local args = table.pack(...)
-		if pcall(redirectShot, self, args) then
-			return oldFireServer(self, table.unpack(args, 1, args.n))
-		end
+		redirectShot(self, args)
+		return oldFireServer(self, table.unpack(args, 1, args.n))
 	end
 	return oldFireServer(self, ...)
 end))
@@ -22799,11 +22778,9 @@ oldSilentNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self
 	end
 	if not checkcaller() and getnamecallmethod() == "FireServer" and isGunShot(self, ...) then
 		local args = table.pack(...)
-		local ok = pcall(redirectShot, self, args)
+		redirectShot(self, args)
 		setnamecallmethod("FireServer")
-		if ok then
-			return oldSilentNamecall(self, table.unpack(args, 1, args.n))
-		end
+		return oldSilentNamecall(self, table.unpack(args, 1, args.n))
 	end
 	return oldSilentNamecall(self, ...)
 end))
@@ -22848,10 +22825,7 @@ mobileShootAction = function()
 		cfg.notify("You don't own Gun", C.accent, "⚠", "Missing item")
 		return
 	end
-	if not mRoot then
-		cfg.notify("No murderer to shoot", C.accent, "⚠", "Shoot")
-		return
-	end
+	if not mRoot then return end
 
 	shootBusy = true
 	pcall(function()
@@ -22962,22 +22936,20 @@ local function makeMobileButton(name, color, startPos, onTap)
 	stroke(btn, Color3.fromRGB(255, 255, 255), 3, 0.1)
 
 	local dragging, moved, startInput, startPos2 = false, false, nil, nil
-	-- other fingers (thumbstick, camera) must not move or release this button
-	local activeInput = nil
 	btn.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
 			dragging, moved = true, false
-			activeInput = input
 			startInput = input.Position
 			startPos2 = btn.Position
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(input)
 		if not dragging then return end
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input == activeInput then
+		if input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch then
 			local delta = input.Position - startInput
-			if delta.Magnitude > 16 and not cfg.lockButtons then moved = true end
+			if delta.Magnitude > 8 and not cfg.lockButtons then moved = true end
 			if moved then
 				btn.Position = UDim2.new(
 					startPos2.X.Scale, startPos2.X.Offset + delta.X,
@@ -22987,8 +22959,9 @@ local function makeMobileButton(name, color, startPos, onTap)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input == activeInput) then
-			dragging, activeInput = false, nil
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
 			if not moved then task.spawn(onTap) end
 		end
 	end)
