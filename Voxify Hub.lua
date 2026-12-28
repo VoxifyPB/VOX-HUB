@@ -69,6 +69,9 @@ local cfg = {
 	wallbang   = false,       -- gun shots go through walls and always hit the murderer
 	prediction = false,       -- lead the murderer by your ping
 	predictionStrength = 100,
+	knifePrediction = true,   -- knife throws lead the target
+	knifeStrength = 100,
+	knifeSpeed = 96,          -- studs per second of a thrown knife
 	knifeAura  = false,       -- (murderer) stab everyone inside the radius
 	auraRadius = 20,
 	knifeSilent = false,      -- knife throws aim at the visible player nearest your aim
@@ -128,7 +131,7 @@ local cfg = {
 local HttpService = game:GetService("HttpService")
 local SAVE_FILE   = "NormalAutofarm_" .. tostring(LocalPlayer.UserId) .. ".json"
 local SAVED_KEYS  = { "notifyOff", "autoFarm", "antiAFK", "autoLoad", "farmSpeed", "mode", "resetOnFull", "autoGrabGun", "fling", "avoidMurder", "murderDistance", "avoidContested", "autoVote", "periodicPause", "lastTab", "theme", "buttonShape", "serverHop", "hopMinPlayers", "killAll", "shootMurderer", "sayFull",
-	"teamCheck", "silentAim", "wallbang", "prediction", "predictionStrength", "espMurderer", "espSheriff", "espInnocent", "espName",
+	"teamCheck", "silentAim", "wallbang", "prediction", "predictionStrength", "knifePrediction", "knifeStrength", "knifeSpeed", "espMurderer", "espSheriff", "espInnocent", "espName",
 	"espDistance", "espHealth", "espTracers", "espChams", "espFill", "espGunDrop",
 	"mobileShoot", "mobileBomb", "shootSize", "bombSize", "mobileRage", "mobileKillAll", "rageSize", "killAllSize", "tpLobbyOnFull", "mobileFlingMurd", "mobileFlingSheriff", "flingMurdSize", "flingSheriffSize", "mobileTpGame", "mobileTpLobby", "tpGameSize", "tpLobbySize", "buttonPos", "mobileAimlock", "aimlockSize", "invisibleButtons", "invisibleHome", "silentShots", "lockHome", "lockButtons",
 	"projWeeks", "projDays", "projHours", "rateTokens", "rateSeconds", "seeThrough", "seeAmount", "buttonSee", "buttonSeeAmount",
@@ -2279,14 +2282,29 @@ do
 		saveSettings()
 	end)
 
-	sheriffCard = toggle("Target Sheriff First", "only targets whoever has the gun", cfg.knifeSheriff, function(s)
+	sheriffCard = toggle("Target Sheriff First", "a visible sheriff comes first", cfg.knifeSheriff, function(s)
 		cfg.knifeSheriff = s
 		saveSettings()
 	end)
 	sheriffCard.Visible = cfg.knifeSilent
 end
 
-toggle("Fast Throws", "slightly quicker knife throws", cfg.fastThrows, function(s)
+toggle("Knife Prediction", "leads moving targets (needs Knife Silent Aim)", cfg.knifePrediction, function(s)
+	cfg.knifePrediction = s
+	saveSettings()
+end)
+
+slider("Knife Lead", 50, 150, cfg.knifeStrength, "%", function(v)
+	cfg.knifeStrength = v
+	saveSettings()
+end)
+
+slider("Knife Speed", 60, 160, cfg.knifeSpeed, "", function(v)
+	cfg.knifeSpeed = v
+	saveSettings()
+end)
+
+toggle("Fast Throws", "quicker knife throws", cfg.fastThrows, function(s)
 	cfg.fastThrows = s
 	saveSettings()
 end)
@@ -22351,7 +22369,6 @@ end
 ----------------------------------------------------------------------
 do
 	local RunService = game:GetService("RunService")
-	local KNIFE_SPEED = 96
 
 	task.spawn(function()
 		local lastStab = 0
@@ -22415,9 +22432,9 @@ do
 					local _, root = aliveParts(player)
 					if not root then continue end
 					local dist = (root.Position - hrp.Position).Magnitude
-					-- whoever holds the gun is the only target while alive, even behind cover
+					-- a visible sheriff overrides aim
 					local role = cfg.knifeSheriff and getRole(player)
-					if (role == "Sheriff" or role == "Hero") then
+					if (role == "Sheriff" or role == "Hero") and select(2, cfg.visibleOffset(hrp.Position, root)) then
 						best, bestDist = root, dist
 						break
 					end
@@ -22433,13 +22450,12 @@ do
 				end
 			end
 			cfg.knifeRoot = best
-			cfg.knifeLead = best and bestDist / KNIFE_SPEED or 0
 			task.wait(0.05)
 		end
 	end)
 
 	-- the knife script keeps its charge time and cooldown as upvalues
-	local CHARGE_SCALE, COOLDOWN_SCALE = 0.8, 1.7
+	local CHARGE_SCALE, COOLDOWN_SCALE = 0.7, 1.5
 
 	local function findThrowFunction(client)
 		for _, fn in ipairs(getgc()) do
@@ -22556,69 +22572,99 @@ task.spawn(function()
 	end
 end)
 
--- the target's real movement over the last 0.15s, sampled every frame
+-- every player's recent positions, so switching target never starts from zero
 do
-	local WINDOW = 0.15
-	local samples, lastRoot = {}, nil
+	local WINDOW = 0.3
+	local tracks = setmetatable({}, { __mode = "k" })
 	local connection
 	connection = game:GetService("RunService").Heartbeat:Connect(function()
 		if not cfg.alive() then
 			connection:Disconnect()
 			return
 		end
-
-		local root = cfg.knifeSilent and cfg.knifeRoot or silentRoot
-		if not (root and root.Parent) then
-			lastRoot, cfg.trackRoot, cfg.trackVelocity = nil, nil, nil
-			table.clear(samples)
+		if not (cfg.silentAim or cfg.wallbang or cfg.mobileShoot or cfg.knifeSilent) then
+			table.clear(tracks)
 			return
 		end
 
-		local position, now = root.Position, os.clock()
-		local previous = samples[#samples]
-		-- a new target or a teleport would poison the average
-		if root ~= lastRoot or (previous and (position - previous.position).Magnitude > 12) then
-			table.clear(samples)
-			lastRoot, cfg.trackVelocity = root, nil
-		end
-		table.insert(samples, { position = position, time = now })
-		while #samples > 2 and now - samples[2].time >= WINDOW do
-			table.remove(samples, 1)
-		end
+		local now = os.clock()
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player == LocalPlayer then continue end
+			local character = player.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if not root then continue end
 
-		local oldest = samples[1]
-		if now - oldest.time >= 0.05 then
-			cfg.trackRoot = root
-			cfg.trackVelocity = (position - oldest.position) / (now - oldest.time)
+			local samples = tracks[root]
+			local previous = samples and samples[#samples]
+			-- a teleport would poison the average
+			if not samples or (root.Position - previous.position).Magnitude > 12 then
+				samples = {}
+				tracks[root] = samples
+			end
+			table.insert(samples, { position = root.Position, time = now })
+			while #samples > 2 and now - samples[2].time >= WINDOW do
+				table.remove(samples, 1)
+			end
 		end
 	end)
+
+	---Real flat velocity of a target and how steady it has been moving.
+	---@param root BasePart
+	---@return Vector3? velocity
+	---@return number steadiness 0 is spamming left and right, 1 is a straight line
+	function cfg.motion(root)
+		local samples = tracks[root]
+		if not samples or #samples < 2 then return nil, 1 end
+		local newest = samples[#samples]
+
+		local recent = samples[1]
+		for index = #samples - 1, 1, -1 do
+			recent = samples[index]
+			if newest.time - recent.time >= 0.12 then break end
+		end
+		local elapsed = newest.time - recent.time
+		if elapsed < 0.05 then return nil, 1 end
+
+		local path = 0
+		for index = 2, #samples do
+			local step = samples[index].position - samples[index - 1].position
+			path += Vector3.new(step.X, 0, step.Z).Magnitude
+		end
+		local net = newest.position - samples[1].position
+		local steadiness = path > 0.5 and math.clamp(Vector3.new(net.X, 0, net.Z).Magnitude / path, 0, 1) or 1
+
+		local velocity = (newest.position - recent.position) / elapsed
+		return Vector3.new(velocity.X, 0, velocity.Z), steadiness
+	end
 end
 
 ---Where the target will be after `t` seconds, without going through walls or floors.
 ---@param root BasePart
 ---@param t number
+---@param strength number? percent, the gun's setting when left out
 ---@return Vector3
-function cfg.predict(root, t)
+function cfg.predict(root, t, strength)
 	local position = root.Position
 	local velocity = root.AssemblyLinearVelocity
 	local flat = Vector3.new(velocity.X, 0, velocity.Z)
 	-- flings and desync report huge speeds that would throw the aim far away
 	if flat.Magnitude > 40 then flat = flat.Unit * 40 end
 	-- the measured movement is what the server sees, never lead a target that has stopped
-	local tracked = cfg.trackRoot == root and cfg.trackVelocity
-	if tracked then
-		local real = Vector3.new(tracked.X, 0, tracked.Z)
+	local real, steadiness = cfg.motion(root)
+	if real then
 		if real.Magnitude < 1 then
 			flat = Vector3.zero
 		elseif flat:Dot(real) < 0 then
-			-- just changed direction: lead less until both agree
-			flat = flat:Lerp(real, 0.5) * 0.6
+			-- just changed direction: the new direction wins
+			flat = real * 0.6
 		else
 			flat = flat:Lerp(real, 0.7)
 		end
 		if flat.Magnitude > 40 then flat = flat.Unit * 40 end
+		-- juking targets end up near where they are now, so lead them less
+		flat *= 0.35 + 0.65 * steadiness
 	end
-	t *= cfg.predictionStrength / 100
+	t = math.min(t * (strength or cfg.predictionStrength) / 100, 1.2)
 
 	local ignore = {}
 	for _, player in ipairs(Players:GetPlayers()) do
@@ -22639,8 +22685,9 @@ function cfg.predict(root, t)
 	if wall then offset = wall.Position - position - flat.Unit end
 	local aim = position + offset
 
-	if math.abs(velocity.Y) > 2 then
-		local drop = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -20, 10)
+	local rising = math.abs(velocity.Y)
+	if rising > 12 or (rising > 4 and not workspace:Raycast(position, Vector3.new(0, -3.6, 0), params)) then
+		local drop = math.clamp(velocity.Y * t - 0.5 * workspace.Gravity * t * t, -20, 8)
 		if drop < 0 then
 			local floor = workspace:Raycast(aim, Vector3.new(0, drop - 3, 0), params)
 			if floor then drop = math.min(0, floor.Position.Y + 3 - aim.Y) end
@@ -22650,12 +22697,12 @@ function cfg.predict(root, t)
 	return aim
 end
 
----Best point to shoot: the first visible body part, with full, half, then no lead.
+---First visible body part, trying the full lead before smaller ones.
 ---@param origin Vector3
 ---@param root BasePart
+---@param pos Vector3 predicted root position
 ---@return Vector3
-function cfg.aimPoint(origin, root)
-	local pos = cfg.prediction and cfg.predict(root, silentPing + 0.03) or root.Position
+function cfg.pickPoint(origin, root, pos)
 	local lead = pos - root.Position
 	local ignore = {}
 	for _, player in ipairs(Players:GetPlayers()) do
@@ -22663,7 +22710,7 @@ function cfg.aimPoint(origin, root)
 	end
 
 	-- a smaller lead still hits when the full one is behind cover
-	for _, scale in ipairs({ 1, 0.5, 0 }) do
+	for _, scale in ipairs({ 1, 0.75, 0.5, 0.25, 0 }) do
 		for _, name in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head", "LowerTorso", "LeftUpperArm", "RightUpperArm", "LeftLowerLeg", "RightLowerLeg" }) do
 			local part = root.Parent:FindFirstChild(name)
 			if part and cfg.clearLine(origin, part.Position + lead * scale, ignore) then
@@ -22673,6 +22720,15 @@ function cfg.aimPoint(origin, root)
 		if lead.Magnitude < 0.1 then break end
 	end
 	return pos
+end
+
+---Best point to shoot with the gun.
+---@param origin Vector3
+---@param root BasePart
+---@return Vector3
+function cfg.aimPoint(origin, root)
+	local pos = cfg.prediction and cfg.predict(root, silentPing + 0.03) or root.Position
+	return cfg.pickPoint(origin, root, pos)
 end
 
 ---Point a knife throw at the chosen player. Arguments are (origin, target).
@@ -22685,12 +22741,14 @@ local function redirectThrow(args)
 	if originType == "CFrame" then origin = origin.Position end
 
 	local pos = knifeRoot.Position
-	if cfg.prediction then
-		pos = cfg.predict(knifeRoot, silentPing + cfg.knifeLead)
-		-- second pass: flight time to where the target will be, not where it is
-		pos = cfg.predict(knifeRoot, silentPing + (pos - origin).Magnitude / 96)
+	if cfg.knifePrediction then
+		-- each pass uses the flight time to the previous guess, so it settles on the meeting point
+		for _ = 1, 4 do
+			local flight = (pos - origin).Magnitude / cfg.knifeSpeed
+			pos = cfg.predict(knifeRoot, silentPing + flight, cfg.knifeStrength)
+		end
 	end
-	pos += cfg.visibleOffset(origin, knifeRoot)
+	pos = cfg.pickPoint(origin, knifeRoot, pos)
 	args[2] = typeof(args[2]) == "Vector3" and pos or CFrame.new(pos)
 end
 
@@ -22702,10 +22760,30 @@ function cfg.silentUnequip(shoot)
 	local char = LocalPlayer.Character
 	if not (gun and gun.ClassName == "Tool" and char and gun.Parent == char) then return end
 
-	-- deferred so the shot is sent first, then the unequip
 	task.defer(function()
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		if hum then hum:UnequipTools() end
+		local function putAway()
+			local hum = gun.Parent == char and char:FindFirstChildOfClass("Humanoid")
+			if hum then hum:UnequipTools() end
+		end
+
+		local services = game:GetService("ReplicatedStorage"):FindFirstChild("ClientServices")
+		local weaponService = services and services:FindFirstChild("WeaponService")
+		local gunFired = weaponService and weaponService:FindFirstChild("GunFired")
+		if not gunFired then
+			task.delay(0.25, putAway)
+			return
+		end
+
+		-- MMV: wait until the server confirms our shot, putting the gun away sooner can cancel it
+		local connection
+		connection = gunFired.OnClientEvent:Connect(function(handle)
+			if typeof(handle) ~= "Instance" or not handle:IsDescendantOf(gun) then return end
+			connection:Disconnect()
+			putAway()
+		end)
+		task.delay(1.5, function()
+			connection:Disconnect()
+		end)
 	end)
 end
 
@@ -22750,8 +22828,9 @@ oldFireServer = hookfunction(Instance.new("RemoteEvent").FireServer, newcclosure
 	end
 	if not checkcaller() and isGunShot(self, ...) then
 		local args = table.pack(...)
-		redirectShot(self, args)
-		return oldFireServer(self, table.unpack(args, 1, args.n))
+		if pcall(redirectShot, self, args) then
+			return oldFireServer(self, table.unpack(args, 1, args.n))
+		end
 	end
 	return oldFireServer(self, ...)
 end))
@@ -22778,9 +22857,11 @@ oldSilentNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self
 	end
 	if not checkcaller() and getnamecallmethod() == "FireServer" and isGunShot(self, ...) then
 		local args = table.pack(...)
-		redirectShot(self, args)
+		local ok = pcall(redirectShot, self, args)
 		setnamecallmethod("FireServer")
-		return oldSilentNamecall(self, table.unpack(args, 1, args.n))
+		if ok then
+			return oldSilentNamecall(self, table.unpack(args, 1, args.n))
+		end
 	end
 	return oldSilentNamecall(self, ...)
 end))
@@ -22825,7 +22906,10 @@ mobileShootAction = function()
 		cfg.notify("You don't own Gun", C.accent, "⚠", "Missing item")
 		return
 	end
-	if not mRoot then return end
+	if not mRoot then
+		cfg.notify("No murderer to shoot", C.accent, "⚠", "Shoot")
+		return
+	end
 
 	shootBusy = true
 	pcall(function()
@@ -22936,20 +23020,22 @@ local function makeMobileButton(name, color, startPos, onTap)
 	stroke(btn, Color3.fromRGB(255, 255, 255), 3, 0.1)
 
 	local dragging, moved, startInput, startPos2 = false, false, nil, nil
+	-- other fingers (thumbstick, camera) must not move or release this button
+	local activeInput = nil
 	btn.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
 			dragging, moved = true, false
+			activeInput = input
 			startInput = input.Position
 			startPos2 = btn.Position
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(input)
 		if not dragging then return end
-		if input.UserInputType == Enum.UserInputType.MouseMovement
-			or input.UserInputType == Enum.UserInputType.Touch then
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input == activeInput then
 			local delta = input.Position - startInput
-			if delta.Magnitude > 8 and not cfg.lockButtons then moved = true end
+			if delta.Magnitude > 16 and not cfg.lockButtons then moved = true end
 			if moved then
 				btn.Position = UDim2.new(
 					startPos2.X.Scale, startPos2.X.Offset + delta.X,
@@ -22959,9 +23045,8 @@ local function makeMobileButton(name, color, startPos, onTap)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch) then
-			dragging = false
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input == activeInput) then
+			dragging, activeInput = false, nil
 			if not moved then task.spawn(onTap) end
 		end
 	end)
