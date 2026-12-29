@@ -21931,11 +21931,19 @@ local function getPlayerDataRemote()
 end
 
 task.spawn(function()
+	local pendingSince = nil
 	while cfg.alive() do
 		local remote = getPlayerDataRemote()
-		if remote then
-			local ok, result = pcall(function() return remote:InvokeServer() end)
-			if ok and typeof(result) == "table" then roundData = result end
+		if remote and (not pendingSince or os.clock() - pendingSince > 5) then
+			local started = os.clock()
+			pendingSince = started
+			task.spawn(function()
+				local ok, result = pcall(function() return remote:InvokeServer() end)
+				-- a late answer from an abandoned call is stale, drop it
+				if pendingSince ~= started then return end
+				pendingSince = nil
+				if ok and typeof(result) == "table" then roundData = result end
+			end)
 		end
 		task.wait(1)
 	end
@@ -23406,156 +23414,227 @@ local function removeEsp(player)
 end
 Players.PlayerRemoving:Connect(removeEsp)
 
+-- highlights live in their own folder so nothing that touches the menu can take them down
+function cfg.espHolder()
+	local folder = cfg.espFolder
+	if folder and folder.Parent then return folder end
+	folder = Instance.new("Folder")
+	folder.Name = tostring(math.random(100000, 999999))
+	if not pcall(function() folder.Parent = gethui() end) then folder.Parent = gui end
+	cfg.espFolder = folder
+	return folder
+end
+
+---Highlight, ghost box and role for one player.
+---@param player Player
+function cfg.updateEsp(player)
+	-- round data has the roles before the weapons are handed out
+	local role, dead = getRole(player)
+	if dead then
+		role = "Innocent"
+	elseif findTool(player, "Knife") then
+		-- the knife in hand beats round data that has not caught up
+		role = "Murderer"
+	elseif role == "Hero" then
+		role = "Sheriff"
+	end
+	espRoles[player] = role
+
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local show = (cfg.espChams or cfg.espFill) and roleEnabled(role) and hum ~= nil and hum.Health > 0
+
+	-- a highlight that was destroyed or left on an old body is rebuilt, hidden ones free their slot
+	local h = espHighlights[player]
+	if h and (not show or h.Adornee ~= char or h.Parent ~= cfg.espFolder) then
+		h:Destroy()
+		h, espHighlights[player] = nil, nil
+	end
+	if show then
+		if not h then
+			h = Instance.new("Highlight")
+			h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			h.Adornee = char
+			h.Parent = cfg.espHolder()
+			espHighlights[player] = h
+		end
+		h.FillTransparency = cfg.espFill and 0 or 1
+		h.OutlineTransparency = cfg.espChams and 0 or 1
+		h.FillColor = ROLE_COLORS[role]
+		h.OutlineColor = ROLE_COLORS[role]
+		h.Enabled = true
+	end
+
+	-- highlights cannot draw invisible bodies, so ghosts get a box instead
+	local head = char and char:FindFirstChild("Head")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local ghost = show and head ~= nil and root ~= nil and head.Transparency >= 0.9
+	local box = cfg.ghostBoxes[player]
+	if box and box.Parent ~= cfg.espFolder then
+		box:Destroy()
+		box, cfg.ghostBoxes[player] = nil, nil
+	end
+	if ghost then
+		if not box then
+			box = Instance.new("BoxHandleAdornment")
+			box.AlwaysOnTop = true
+			box.ZIndex = 5
+			box.Size = Vector3.new(4, 5.5, 2)
+			box.Transparency = 0.55
+			box.Parent = cfg.espHolder()
+			cfg.ghostBoxes[player] = box
+		end
+		box.Adornee = root
+		box.Color3 = ROLE_COLORS[role]
+		box.Visible = true
+	elseif box then
+		box.Visible = false
+	end
+end
+
+---Highlight the gun lying on the map once the sheriff dies.
+function cfg.updateGunEsp()
+	local found = cfg.espGunDrop and workspace:FindFirstChild("GunDrop", true) or nil
+	if found and not found:IsA("BasePart") then found = nil end
+	gunDropPart = found
+
+	if gunDropHighlight and (not found or gunDropHighlight.Adornee ~= found or gunDropHighlight.Parent ~= cfg.espFolder) then
+		gunDropHighlight:Destroy()
+		gunDropHighlight = nil
+	end
+	if found and not gunDropHighlight then
+		gunDropHighlight = Instance.new("Highlight")
+		gunDropHighlight.FillColor = Color3.fromRGB(255, 220, 60)
+		gunDropHighlight.OutlineColor = Color3.fromRGB(255, 220, 60)
+		gunDropHighlight.FillTransparency = 0.4
+		gunDropHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		gunDropHighlight.Adornee = found
+		gunDropHighlight.Parent = cfg.espHolder()
+	end
+end
+
+---Screen point a tracer should reach, held at the screen edge for targets out of view.
+---@param camera Camera
+---@param position Vector3
+---@return Vector2
+function cfg.tracerPoint(camera, position)
+	local viewport = camera.ViewportSize
+	local point = camera:WorldToViewportPoint(position)
+	if point.Z > 0 and point.X >= 0 and point.X <= viewport.X and point.Y >= 0 and point.Y <= viewport.Y then
+		return Vector2.new(point.X, point.Y)
+	end
+
+	-- projection flips behind the camera, so take the direction from camera space
+	local offset = camera.CFrame:PointToObjectSpace(position)
+	local direction = Vector2.new(offset.X, -offset.Y)
+	if offset.Z > 0 then direction = Vector2.new(offset.X, math.max(-offset.Y, offset.Z)) end
+	if direction.Magnitude < 0.001 then direction = Vector2.new(0, 1) end
+
+	local center = viewport / 2
+	local scale = math.min(
+		(center.X - 4) / math.max(math.abs(direction.X), 0.001),
+		(center.Y - 4) / math.max(math.abs(direction.Y), 0.001)
+	)
+	return center + direction * scale
+end
+
 -- Roles and chams refresh a few times a second instead of every frame
 task.spawn(function()
 	while cfg.alive() do
+		-- one player failing must not stop the loop for everyone
 		for _, player in ipairs(Players:GetPlayers()) do
 			if player == LocalPlayer then continue end
-
-			-- round data has the roles before the weapons are handed out
-			local role, dead = getRole(player)
-			if dead then
-				role = "Innocent"
-			elseif role == "Hero" then
-				role = "Sheriff"
-			end
-			espRoles[player] = role
-
-			local char = player.Character
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local show = (cfg.espChams or cfg.espFill) and roleEnabled(role) and hum ~= nil and hum.Health > 0
-			local h = espHighlights[player]
-			if show then
-				if not h then
-					h = Instance.new("Highlight")
-					h.OutlineTransparency = 0
-					h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-					h.Parent = gui
-					espHighlights[player] = h
-				end
-				h.Adornee = char
-				h.FillTransparency = cfg.espFill and 0 or 1
-				h.OutlineTransparency = cfg.espChams and 0 or 1
-				h.FillColor = ROLE_COLORS[role]
-				h.OutlineColor = ROLE_COLORS[role]
-				h.Enabled = true
-			elseif h then
-				h.Enabled = false
-			end
-
-			-- highlights cannot draw invisible bodies, so ghosts get a box instead
-			local head = char and char:FindFirstChild("Head")
-			local root = char and char:FindFirstChild("HumanoidRootPart")
-			local ghost = show and head ~= nil and root ~= nil and head.Transparency >= 0.9
-			local box = cfg.ghostBoxes[player]
-			if ghost then
-				if not box then
-					box = Instance.new("BoxHandleAdornment")
-					box.AlwaysOnTop = true
-					box.ZIndex = 5
-					box.Size = Vector3.new(4, 5.5, 2)
-					box.Transparency = 0.55
-					box.Parent = gui
-					cfg.ghostBoxes[player] = box
-				end
-				box.Adornee = root
-				box.Color3 = ROLE_COLORS[role]
-				box.Visible = true
-			elseif box then
-				box.Visible = false
-			end
+			local ok, err = pcall(cfg.updateEsp, player)
+			if not ok then warn("[Vox Hub] esp: " .. tostring(err)) end
 		end
-
-		-- the dropped gun lies on the map once the sheriff dies
-		if cfg.espGunDrop then
-			local found = nil
-			for _, inst in ipairs(workspace:GetDescendants()) do
-				if inst.Name == "GunDrop" and inst:IsA("BasePart") then
-					found = inst
-					break
-				end
-			end
-			gunDropPart = found
-			if found and not gunDropHighlight then
-				gunDropHighlight = Instance.new("Highlight")
-				gunDropHighlight.FillColor = Color3.fromRGB(255, 220, 60)
-				gunDropHighlight.OutlineColor = Color3.fromRGB(255, 220, 60)
-				gunDropHighlight.FillTransparency = 0.4
-				gunDropHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-				gunDropHighlight.Parent = gui
-			end
-			if gunDropHighlight then
-				gunDropHighlight.Adornee = found
-				gunDropHighlight.Enabled = found ~= nil
-			end
-		else
-			gunDropPart = nil
-			if gunDropHighlight then gunDropHighlight.Enabled = false end
-		end
-
+		local ok, err = pcall(cfg.updateGunEsp)
+		if not ok then warn("[Vox Hub] gun esp: " .. tostring(err)) end
 		task.wait(0.25)
 	end
+	if cfg.espFolder then cfg.espFolder:Destroy() end
 end)
 
-RunService.RenderStepped:Connect(function()
-	if not hasDrawing or not cfg.alive() then return end
+---Draw the name, distance, health bar and tracer for one player.
+---@param player Player
+---@param myRoot BasePart?
+function cfg.drawEsp(player, myRoot)
+	local d = getDrawings(player)
+	local role = espRoles[player] or "Innocent"
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+	if not (hum and hrp and hum.Health > 0 and roleEnabled(role)) then
+		hideDrawings(d)
+		return
+	end
+
+	local color = ROLE_COLORS[role]
+	local viewport = currentCamera.ViewportSize
+
+	-- the tracer stays even when the body is off screen
+	d.tracer.Visible = cfg.espTracers
+	if cfg.espTracers then
+		d.tracer.Color = color
+		d.tracer.From = Vector2.new(viewport.X / 2, viewport.Y)
+		d.tracer.To = cfg.tracerPoint(currentCamera, hrp.Position - Vector3.new(0, 3.2, 0))
+	end
+
+	local top = currentCamera:WorldToViewportPoint(hrp.Position + Vector3.new(0, 2.8, 0))
+	local bottom = currentCamera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3.2, 0))
+	local _, inView = currentCamera:WorldToViewportPoint(hrp.Position)
+	if not inView or top.Z <= 0 or bottom.Z <= 0 then
+		d.name.Visible, d.dist.Visible, d.healthBack.Visible, d.healthBar.Visible = false, false, false, false
+		return
+	end
+
+	local height = math.abs(bottom.Y - top.Y)
+	local width = height * 0.55
+	local x = top.X - width / 2
+	local y = top.Y
+
+	d.name.Visible = cfg.espName
+	d.name.Color = color
+	d.name.Text = player.DisplayName .. " [" .. role .. "]"
+	d.name.Position = Vector2.new(top.X, y - 16)
+
+	local dist = myRoot and math.floor((myRoot.Position - hrp.Position).Magnitude) or 0
+	d.dist.Visible = cfg.espDistance
+	d.dist.Color = Color3.fromRGB(255, 255, 255)
+	d.dist.Text = dist .. " studs"
+	d.dist.Position = Vector2.new(top.X, y + height + 2)
+
+	local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+	d.healthBack.Visible = cfg.espHealth
+	d.healthBack.From = Vector2.new(x - 5, y + height)
+	d.healthBack.To = Vector2.new(x - 5, y)
+	d.healthBar.Visible = cfg.espHealth
+	d.healthBar.Color = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 230, 100), frac)
+	d.healthBar.From = Vector2.new(x - 5, y + height)
+	d.healthBar.To = Vector2.new(x - 5, y + height - height * frac)
+end
+
+local espRender
+espRender = RunService.RenderStepped:Connect(function()
+	if not cfg.alive() then
+		-- remove the lines, otherwise an unload or re-run leaves them frozen on screen
+		espRender:Disconnect()
+		for _, player in ipairs(Players:GetPlayers()) do removeEsp(player) end
+		if gunDropText then pcall(function() gunDropText:Remove() end) end
+		return
+	end
+	if not hasDrawing then return end
 	currentCamera = workspace.CurrentCamera
 	if not currentCamera then return end
 
-	local viewport = currentCamera.ViewportSize
 	local myChar = LocalPlayer.Character
 	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
 
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player == LocalPlayer then continue end
-		local d = getDrawings(player)
-		local role = espRoles[player] or "Innocent"
-		local char = player.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-
-		if not (hum and hrp and hum.Health > 0 and roleEnabled(role)) then
-			hideDrawings(d)
-			continue
+		if not pcall(cfg.drawEsp, player, myRoot) and espDrawings[player] then
+			hideDrawings(espDrawings[player])
 		end
-
-		local top, onTop = currentCamera:WorldToViewportPoint(hrp.Position + Vector3.new(0, 2.8, 0))
-		local bottom = currentCamera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3.2, 0))
-		if not onTop or top.Z <= 0 then
-			hideDrawings(d)
-			continue
-		end
-
-		local color = ROLE_COLORS[role]
-		local height = math.abs(bottom.Y - top.Y)
-		local width = height * 0.55
-		local x = top.X - width / 2
-		local y = top.Y
-
-		d.name.Visible = cfg.espName
-		d.name.Color = color
-		d.name.Text = player.DisplayName .. " [" .. role .. "]"
-		d.name.Position = Vector2.new(top.X, y - 16)
-
-		local dist = myRoot and math.floor((myRoot.Position - hrp.Position).Magnitude) or 0
-		d.dist.Visible = cfg.espDistance
-		d.dist.Color = Color3.fromRGB(255, 255, 255)
-		d.dist.Text = dist .. " studs"
-		d.dist.Position = Vector2.new(top.X, y + height + 2)
-
-		local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-		d.healthBack.Visible = cfg.espHealth
-		d.healthBack.From = Vector2.new(x - 5, y + height)
-		d.healthBack.To = Vector2.new(x - 5, y)
-		d.healthBar.Visible = cfg.espHealth
-		d.healthBar.Color = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 230, 100), frac)
-		d.healthBar.From = Vector2.new(x - 5, y + height)
-		d.healthBar.To = Vector2.new(x - 5, y + height - height * frac)
-
-		d.tracer.Visible = cfg.espTracers
-		d.tracer.Color = color
-		d.tracer.From = Vector2.new(viewport.X / 2, viewport.Y)
-		d.tracer.To = Vector2.new(top.X, y + height)
 	end
 
 	-- dropped gun label
