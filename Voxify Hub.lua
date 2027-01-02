@@ -23549,12 +23549,31 @@ espRender = RunService.RenderStepped:Connect(function()
 	-- dropped gun label
 	if cfg.espGunDrop and gunDropPart and gunDropPart.Parent then
 		if not gunDropText then
-			gunDropText = newDrawing("Text", { Size = 14, Center = true, Outline = true, Color = Color3.fromRGB(255, 220, 60), Visible = false })
+			-- a TextLabel because Drawing has no cartoon font
+			gunDropText = Instance.new("TextLabel")
+			gunDropText.AnchorPoint = Vector2.new(0.5, 0)
+			gunDropText.Size = UDim2.fromOffset(220, 28)
+			gunDropText.BackgroundTransparency = 1
+			gunDropText.Font = Enum.Font.Cartoon
+			gunDropText.TextSize = 24
+			gunDropText.TextColor3 = Color3.fromRGB(255, 220, 60)
+			gunDropText.TextStrokeColor3 = Color3.new(0, 0, 0)
+			gunDropText.TextStrokeTransparency = 0
+			gunDropText.Visible = false
+			gunDropText.Parent = gui
 		end
-		local pos, onScreen = currentCamera:WorldToViewportPoint(gunDropPart.Position)
-		gunDropText.Visible = onScreen and pos.Z > 0
-		gunDropText.Text = "Gun Drop"
-		gunDropText.Position = Vector2.new(pos.X, pos.Y - 18)
+		local position = gunDropPart.Position
+		local distance = myRoot and math.floor((myRoot.Position - position).Magnitude)
+		-- far away or behind you, the label stays on the screen and points the way
+		local point = cfg.tracerPoint(currentCamera, position)
+		local viewport = currentCamera.ViewportSize
+		gunDropText.Text = distance and ("GUN DROP [" .. distance .. "]") or "GUN DROP"
+		-- subtract the gui's own offset so notched screens still line up
+		gunDropText.Position = UDim2.fromOffset(
+			math.clamp(point.X, 110, viewport.X - 110) - gui.AbsolutePosition.X,
+			math.clamp(point.Y - 34, 10, viewport.Y - 34) - gui.AbsolutePosition.Y
+		)
+		gunDropText.Visible = true
 	elseif gunDropText then
 		gunDropText.Visible = false
 	end
