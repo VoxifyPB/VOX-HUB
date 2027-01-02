@@ -2335,13 +2335,6 @@ toggle("Fill", "solid color on the body", cfg.espFill, function(s) cfg.espFill =
 sectionLabel("Items")
 toggle("Gun Drop", "highlights the dropped gun", cfg.espGunDrop, function(s) cfg.espGunDrop = s saveSettings() end)
 
-actionButton("Reload ESP", function()
-	if cfg.reloadEsp then
-		cfg.reloadEsp()
-		cfg.notify("ESP reloaded", C.accent, "👁", "ESP")
-	end
-end)
-
 ----------------------------------------------------------------------
 -- Tab: Movement
 ----------------------------------------------------------------------
@@ -23454,50 +23447,9 @@ function cfg.tracerPoint(camera, position)
 	return center + direction * scale
 end
 
----Throw away every highlight so the next refresh builds them from scratch.
-function cfg.reloadEsp()
-	for player, h in pairs(espHighlights) do
-		h:Destroy()
-		espHighlights[player] = nil
-	end
-	for player, box in pairs(cfg.ghostBoxes) do
-		box:Destroy()
-		cfg.ghostBoxes[player] = nil
-	end
-	if gunDropHighlight then
-		gunDropHighlight:Destroy()
-		gunDropHighlight = nil
-	end
-	if cfg.espFolder then
-		cfg.espFolder:Destroy()
-		cfg.espFolder = nil
-	end
-	table.clear(espRoles)
-end
-
--- a new round respawns us, reload once the map has settled
-local respawnReload
-respawnReload = LocalPlayer.CharacterAdded:Connect(function()
-	if not cfg.alive() then
-		respawnReload:Disconnect()
-		return
-	end
-	task.delay(2, function()
-		if cfg.alive() then cfg.reloadEsp() end
-	end)
-end)
-
 -- Roles and chams refresh a few times a second instead of every frame
 task.spawn(function()
-	local lastMurderer = nil
 	while cfg.alive() do
-		-- a different murderer also means a new round, even without a respawn
-		local murderer = getMurderer()
-		if murderer and murderer ~= lastMurderer then
-			lastMurderer = murderer
-			cfg.reloadEsp()
-		end
-
 		-- one player failing must not stop the loop for everyone
 		for _, player in ipairs(Players:GetPlayers()) do
 			if player == LocalPlayer then continue end
@@ -23600,10 +23552,10 @@ espRender = RunService.RenderStepped:Connect(function()
 			-- a TextLabel because Drawing has no cartoon font
 			gunDropText = Instance.new("TextLabel")
 			gunDropText.AnchorPoint = Vector2.new(0.5, 0)
-			gunDropText.Size = UDim2.fromOffset(220, 15)
+			gunDropText.Size = UDim2.fromOffset(220, 14)
 			gunDropText.BackgroundTransparency = 1
 			gunDropText.Font = Enum.Font.Cartoon
-			gunDropText.TextSize = 15
+			gunDropText.TextSize = 14
 			gunDropText.TextColor3 = Color3.fromRGB(255, 220, 60)
 			gunDropText.TextStrokeColor3 = Color3.new(0, 0, 0)
 			gunDropText.TextStrokeTransparency = 0
