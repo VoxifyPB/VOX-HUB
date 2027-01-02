@@ -692,7 +692,7 @@ do
 		TweenService:Create(bar, TweenInfo.new(DURATION, Enum.EasingStyle.Linear), { Size = UDim2.new(0, 0, 1, 0) }):Play()
 
 		local sound = Instance.new("Sound")
-		sound.SoundId = "rbxassetid://71450094482101"
+		sound.SoundId = "rbxassetid://127441833735276"
 		sound.Volume = 1
 		sound.Parent = gui
 		sound:Play()
