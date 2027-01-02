@@ -20930,116 +20930,25 @@ end
 		end))
 	end
 
-	local CUSTOM_SKINS = {
-		{ id = "Vox_OniKatana", name = "Oni Katana", kind = "Knife", asset = 102752176236150, pivot = { 0, 3.8633, 0, 0, 0.9934, 0.1145, 0, -0.1145, 0.9934, 1, 0, 0 }, scale = 0.671, grip = { 0.0034, -1.678, -0.15 }, glowOnly = true },
-		{ id = "Vox_Enma", name = "Enma", kind = "Knife", asset = 132111895049988, pivot = { 86.827, 15.1673, 91.0098, 1, 0, 0, 0, 0, 1, 0, -1, 0 }, scale = 0.929, grip = { 0, -1.542, 0 } },
-		{ id = "Vox_PinkRoyale", name = "Pink Royale", kind = "Gun", asset = 18930306534, pivot = { -46.4803, 1.0154, -6.947, 0, 0, 1, 0, 1, 0, -1, 0, 0 }, scale = 0.809, grip = { 0, -0.186, 0.68 }, back = { 0, -0.526, 0.25, 1, 0, 0, 0, 0.6428, 0.766, 0, -0.766, 0.6428 } },
-		{ id = "Vox_KawaiiPop", name = "Kawaii Pop", kind = "Gun", asset = 17241926751, pivot = { 81.924, 5.4999, -7.502, -0.6225, 0.756, -0.2027, 0, 0.259, 0.966, 0.7826, 0.6013, -0.1612 }, scale = 1.45, grip = { 0, -0.2, 0.37 }, back = { 0, -0.3, 0.1, 1, 0, 0, 0, 0.6428, 0.766, 0, -0.766, 0.6428 } },
-		{ id = "Vox_DragonLore", name = "Dragon Lore", kind = "Gun", asset = 127059994564492, pivot = { -6.607, 0.8748, 6.5123, 0, 0, -1, 0, 1, 0, 1, 0, 0 }, scale = 0.39, grip = { 0, -0.137, 0.702 }, back = { 0.13, 0, 0.08, 1, 0, 0, 0, 0.7071, 0.7071, 0, -0.7071, 0.7071 } },
-		{ id = "Vox_HydraKRNL", name = "Hydra KRNL", kind = "Gun", asset = 13997931944, pivot = { 204.1703, 0.7481, -229.0393, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, scale = 0.57, grip = { 0, -0.108, 0.638 }, back = { 0.13, 0, 0.08, 1, 0, 0, 0, 0.7071, 0.7071, 0, -0.7071, 0.7071 } },
-		{ id = "Vox_EjderVandal", name = "Ejder Vandal", kind = "Gun", asset = 13889045485, pivot = { -345.7522, 0.5501, -223.0126, 0, 0, -1, 0, 1, 0, 1, 0, 0 }, scale = 0.77, grip = { 0, -0.131, 0.308 }, back = { 0.13, 0, 0.08, 1, 0, 0, 0, 0.7071, 0.7071, 0, -0.7071, 0.7071 } },
-		{ id = "Vox_BoneReaper", name = "Bone Reaper", kind = "Gun", asset = 127237945887338, pivot = { 162.8976, 5.0179, -2.2168, -0.5948, 0, -0.8039, 0, 1, 0, 0.8039, 0, -0.5948 }, scale = 0.37, grip = { 0, -0.148, 0.592 }, back = { 0.13, 0, 0.08, 1, 0, 0, 0, 0.7071, 0.7071, 0, -0.7071, 0.7071 } },
-	}
-
-	-- turn a catalog model into one welded, scaled weapon
-	local function buildCustom(skin)
-		local objects = game:GetObjects("rbxassetid://" .. skin.asset)
-		local pivot, k = CFrame.new(table.unpack(skin.pivot)), skin.scale
-		local root = Instance.new("Part")
-		root.Size = Vector3.one * 0.2
-		root.CanCollide, root.CanQuery, root.CanTouch, root.Massless = false, false, false, true
-		local hidden = Instance.new("BlockMesh")
-		hidden.Scale = Vector3.zero
-		hidden.Parent = root
-
-		local parts = {}
-		for _, object in ipairs(objects) do
-			local list = object:GetDescendants()
-			table.insert(list, object)
-			for _, child in ipairs(list) do
-				if child:IsA("LuaSourceContainer") or child:IsA("Sound") or child:IsA("JointInstance") or child:IsA("WeldConstraint") or child:IsA("Constraint") then
-					child:Destroy()
-				elseif child:IsA("BasePart") then
-					table.insert(parts, child)
-				end
-			end
-		end
-
-		for _, part in ipairs(parts) do
-			local effect = part:FindFirstChildWhichIsA("ParticleEmitter", true) or part:FindFirstChildWhichIsA("Beam", true) or part:FindFirstChildWhichIsA("Trail", true)
-			local largest = math.max(part.Size.X, part.Size.Y, part.Size.Z)
-			if largest > 30 or (part.Transparency >= 0.999 and not effect) then continue end
-
-			local offset = pivot:ToObjectSpace(part.CFrame)
-			part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.Massless = false, false, false, false, true
-			part.Size *= k
-			for _, child in ipairs(part:GetChildren()) do
-				if child:IsA("SpecialMesh") then
-					if child.MeshType == Enum.MeshType.FileMesh then child.Scale *= k end
-					child.Offset *= k
-				elseif child:IsA("Attachment") then
-					child.Position *= k
-				end
-			end
-
-			local weld = Instance.new("Weld")
-			weld.Name = "PW"
-			weld.Part0, weld.Part1 = root, part
-			weld.C0 = CFrame.new(offset.Position * k) * offset.Rotation
-			weld.Parent = part
-			part.Parent = root
-		end
-
-		-- drop anything that would fall off because it has no weld
-		for _, child in ipairs(root:GetDescendants()) do
-			if child:IsA("BasePart") and not child:FindFirstChild("PW") then
-				child:Destroy()
-			elseif child:IsA("ParticleEmitter") then
-				if skin.glowOnly then
-					child:Destroy()
-					continue
-				end
-				local points = {}
-				for _, point in ipairs(child.Size.Keypoints) do
-					table.insert(points, NumberSequenceKeypoint.new(point.Time, point.Value * k, point.Envelope * k))
-				end
-				child.Size = NumberSequence.new(points)
-				child.Speed = NumberRange.new(child.Speed.Min * k, child.Speed.Max * k)
-			end
-		end
-
-		for _, object in ipairs(objects) do
-			if not object:IsDescendantOf(root) then object:Destroy() end
-		end
-		return root
+	-- a skin left on by an earlier run is unknown to this one, so strip it here
+	local function clearLeftover(part)
+		local model = part and part:FindFirstChild("PotentModel")
+		if not model then return end
+		model:Destroy()
+		part.Transparency = 0
+		part.LocalTransparencyModifier = 0
+		if part.Parent and part.Parent:IsA("Tool") then part.Parent:SetAttribute("PotentSkin", nil) end
+		part:SetAttribute("PotentSkin", nil)
 	end
 
-	local function equipCustom(skin)
-		if not seen[skin.id] then
-			local ok, model = pcall(buildCustom, skin)
-			if not ok then
-				warn(model)
-				return cfg.notify("Failed to load skin", C.ink, "🗡", "Skins", skin.name)
-			end
-			seen[skin.id] = { handle = model, grip = CFrame.new(table.unpack(skin.grip)), sounds = {}, saved = true }
-			local joint = skin.back and CFrame.new(table.unpack(skin.back)) or CFrame.identity
-			seenBack[skin.id] = { model = model:Clone(), offset = joint, saved = true }
+	for _, player in ipairs(playersService:GetPlayers()) do
+		for _, tool in ipairs(getTools(player)) do
+			clearLeftover(tool.Handle)
 		end
-		choice[skin.kind] = skin.id
-		cfg.notify("Equipped " .. skin.name, C.ink, "🗡", "Skins", skin.kind)
 	end
-
-	sectionLabel("Custom Skins")
-	for _, skin in ipairs(CUSTOM_SKINS) do
-		actionButton(skin.name .. " (" .. skin.kind .. ")", function()
-			task.spawn(equipCustom, skin)
-		end)
+	for _, info in ipairs(getDisplays()) do
+		clearLeftover(info.part)
 	end
-	actionButton("Remove Custom Skins", function()
-		for _, skin in ipairs(CUSTOM_SKINS) do
-			if choice[skin.kind] == skin.id then choice[skin.kind] = nil end
-		end
-	end)
 
 	sectionLabel("Inventory")
 	toggle("Unlock All", "", false, function(state)
